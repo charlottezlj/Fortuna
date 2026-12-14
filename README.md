@@ -2,8 +2,8 @@
 
 [中文](#中文) · [English](#english)
 
-[![Latest release](https://img.shields.io/github/v/release/charlotteamian/Fortuna?display_name=tag)](https://github.com/charlotteamian/Fortuna/releases/latest)
-[![Android build](https://github.com/charlotteamian/Fortuna/actions/workflows/android-apk-release.yml/badge.svg)](https://github.com/charlotteamian/Fortuna/actions/workflows/android-apk-release.yml)
+[![Latest release](https://img.shields.io/github/v/release/charlottezlj/Fortuna?display_name=tag)](https://github.com/charlottezlj/Fortuna/releases/latest)
+[![Android build](https://github.com/charlottezlj/Fortuna/actions/workflows/android-apk-release.yml/badge.svg)](https://github.com/charlottezlj/Fortuna/actions/workflows/android-apk-release.yml)
 [![License](https://img.shields.io/badge/license-personal%20use-blue)](LICENSE)
 
 <a id="中文"></a>
@@ -60,7 +60,7 @@
 
 ### Android 安装与数据边界
 
-1. 打开[最新 GitHub Release](https://github.com/charlotteamian/Fortuna/releases/latest)。
+1. 打开[最新 GitHub Release](https://github.com/charlottezlj/Fortuna/releases/latest)。
 2. 在 Android 设备下载 `Fortuna-*-release.apk`。
 3. 打开文件，并在系统提示时允许当前浏览器或文件管理器安装应用。
 
@@ -124,7 +124,7 @@ Every account, institution, identifier, balance, price, and transaction is ficti
 
 ### Android install and data boundary
 
-1. Open the [latest GitHub Release](https://github.com/charlotteamian/Fortuna/releases/latest).
+1. Open the [latest GitHub Release](https://github.com/charlottezlj/Fortuna/releases/latest).
 2. Download `Fortuna-*-release.apk` on the Android device.
 3. Open it and allow installation from that browser or file manager if Android asks.
 
@@ -183,7 +183,7 @@ release/play-store/     store listing, privacy, and publishing materials
 .github/workflows/      reproducible Android APK release workflow
 ```
 
-See [`CHANGELOG.md`](CHANGELOG.md), [GitHub Releases](https://github.com/charlotteamian/Fortuna/releases), and the bundled [privacy policy](release/play-store/privacy-policy.md).
+See [`CHANGELOG.md`](CHANGELOG.md), [GitHub Releases](https://github.com/charlottezlj/Fortuna/releases), and the bundled [privacy policy](release/play-store/privacy-policy.md).
 
 ## License / 许可
 

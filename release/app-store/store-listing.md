@@ -15,10 +15,10 @@
 
 ## URLs
 
-- Privacy Policy (English): `https://charlotteamian.github.io/Fortuna/privacy-policy.html`
-- Privacy Policy (Simplified Chinese): `https://charlotteamian.github.io/Fortuna/privacy-policy-zh.html`
-- Support URL: `https://charlotteamian.github.io/Fortuna/support.html`
-- Marketing URL: `https://github.com/charlotteamian/Fortuna`
+- Privacy Policy (English): `https://charlottezlj.github.io/Fortuna/privacy-policy.html`
+- Privacy Policy (Simplified Chinese): `https://charlottezlj.github.io/Fortuna/privacy-policy-zh.html`
+- Support URL: `https://charlottezlj.github.io/Fortuna/support.html`
+- Marketing URL: `https://github.com/charlottezlj/Fortuna`
 
 Do not submit until the three GitHub Pages URLs load publicly over HTTPS.
 

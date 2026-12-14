@@ -8,12 +8,12 @@ function release(version: string, overrides: Record<string, unknown> = {}) {
     tag_name: `v${version}`,
     name: `Fortuna ${version}`,
     body: 'Release notes',
-    html_url: `https://github.com/charlotteamian/Fortuna/releases/tag/v${version}`,
+    html_url: `https://github.com/charlottezlj/Fortuna/releases/tag/v${version}`,
     draft: false,
     prerelease: false,
     assets: [{
       name: assetName,
-      browser_download_url: `https://github.com/charlotteamian/Fortuna/releases/download/v${version}/${assetName}`,
+      browser_download_url: `https://github.com/charlottezlj/Fortuna/releases/download/v${version}/${assetName}`,
       content_type: 'application/vnd.android.package-archive',
       size: 6_500_000,
     }],
@@ -44,7 +44,7 @@ test('rejects debug APKs and untrusted download hosts', () => {
     () => parseGitHubRelease(release('1.3.1', {
       assets: [{
         name: 'Fortuna-1.3.1-debug.apk',
-        browser_download_url: 'https://github.com/charlotteamian/Fortuna/releases/download/v1.3.1/Fortuna-1.3.1-debug.apk',
+        browser_download_url: 'https://github.com/charlottezlj/Fortuna/releases/download/v1.3.1/Fortuna-1.3.1-debug.apk',
       }],
     }), '1.3.0'),
     /UPDATE_ASSET_MISSING/,
@@ -109,7 +109,7 @@ test('update metadata rejects credentials, query overrides and mismatched releas
   ]) {
     assert.throws(() => parseGitHubRelease({ ...valid, assets: [{ ...valid.assets[0], browser_download_url: url }] }, '1.8.3'), /UNTRUSTED_UPDATE_URL/);
   }
-  assert.throws(() => parseGitHubRelease({ ...valid, html_url: 'https://github.com/charlotteamian/Fortuna/releases/tag/v1.8.3' }, '1.8.3'), /UNTRUSTED_RELEASE_URL/);
+  assert.throws(() => parseGitHubRelease({ ...valid, html_url: 'https://github.com/charlottezlj/Fortuna/releases/tag/v1.8.3' }, '1.8.3'), /UNTRUSTED_RELEASE_URL/);
 });
 
 test('web update checks use a bounded request and parse the exact release, surfacing HTTP errors', async t => {

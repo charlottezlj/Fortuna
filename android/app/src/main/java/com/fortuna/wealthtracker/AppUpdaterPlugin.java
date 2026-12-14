@@ -38,7 +38,7 @@ public class AppUpdaterPlugin extends Plugin {
     private static final long MAX_APK_BYTES = 200L * 1024L * 1024L;
     private static final Pattern VERSION_PATTERN = Pattern.compile("^\\d+\\.\\d+\\.\\d+$");
     private static final Pattern INITIAL_PATH_PATTERN = Pattern.compile(
-        "^/charlotteamian/Fortuna/releases/download/v(\\d+\\.\\d+\\.\\d+)/Fortuna-(\\d+\\.\\d+\\.\\d+)-release\\.apk$"
+        "^/charlottezlj/Fortuna/releases/download/v(\\d+\\.\\d+\\.\\d+)/Fortuna-(\\d+\\.\\d+\\.\\d+)-release\\.apk$"
     );
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();

@@ -51,6 +51,6 @@ Before App Store submission, audit the image content actually transmitted, the s
 
 ## Privacy URLs
 
-- English: `https://charlotteamian.github.io/Fortuna/privacy-policy.html`
-- Simplified Chinese: `https://charlotteamian.github.io/Fortuna/privacy-policy-zh.html`
-- Privacy choices/support: `https://charlotteamian.github.io/Fortuna/support.html`
+- English: `https://charlottezlj.github.io/Fortuna/privacy-policy.html`
+- Simplified Chinese: `https://charlottezlj.github.io/Fortuna/privacy-policy-zh.html`
+- Privacy choices/support: `https://charlottezlj.github.io/Fortuna/support.html`

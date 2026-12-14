@@ -1203,7 +1203,7 @@ export default function SettingsPage({ onRefresh, onAccountsChanged, onOpenOnboa
           <span className="settings-item-label">{t('privacy_policy')}</span>
           <span className="settings-item-value">↗</span>
         </a>
-        <a className="settings-item settings-link" href="https://github.com/charlotteamian/Fortuna/issues" target="_blank" rel="noreferrer">
+        <a className="settings-item settings-link" href="https://github.com/charlottezlj/Fortuna/issues" target="_blank" rel="noreferrer">
           <span className="settings-item-label">{t('support_and_feedback')}</span>
           <span className="settings-item-value">{t('open_support')} ↗</span>
         </a>

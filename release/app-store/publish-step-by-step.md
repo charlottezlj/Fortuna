@@ -7,9 +7,9 @@
 3. App Store Connect 已创建 Fortuna App 记录，Bundle ID 与 Xcode 完全一致。
 4. 已准备真实、长期可维护的 App Review 联系方式和支持联系方式。
 5. 三个公开 HTTPS 页面可访问：
-   - `https://charlotteamian.github.io/Fortuna/privacy-policy.html`
-   - `https://charlotteamian.github.io/Fortuna/privacy-policy-zh.html`
-   - `https://charlotteamian.github.io/Fortuna/support.html`
+   - `https://charlottezlj.github.io/Fortuna/privacy-policy.html`
+   - `https://charlottezlj.github.io/Fortuna/privacy-policy-zh.html`
+   - `https://charlottezlj.github.io/Fortuna/support.html`
 6. 对所有第三方行情接口的 App Store 分发使用权限做过书面核对。Apple Guideline 5.2.2 要求第三方服务内容必须得到其条款明确允许。
 
 ## 2. 生成候选 Archive

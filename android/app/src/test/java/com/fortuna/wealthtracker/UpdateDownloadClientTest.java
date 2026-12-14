@@ -25,7 +25,7 @@ public class UpdateDownloadClientTest {
     @Rule public TemporaryFolder temporary = new TemporaryFolder();
 
     private static URL initialUrl() throws Exception {
-        return new URL("https://github.com/charlotteamian/Fortuna/releases/download/v1.8.1/Fortuna-1.8.1-release.apk");
+        return new URL("https://github.com/charlottezlj/Fortuna/releases/download/v1.8.1/Fortuna-1.8.1-release.apk");
     }
 
     private static final class Response extends HttpURLConnection {

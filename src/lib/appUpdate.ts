@@ -1,6 +1,6 @@
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 
-export const FORTUNA_RELEASES_API = 'https://api.github.com/repos/charlotteamian/Fortuna/releases/latest';
+export const FORTUNA_RELEASES_API = 'https://api.github.com/repos/charlottezlj/Fortuna/releases/latest';
 
 interface GitHubReleaseAsset {
   name?: unknown;
@@ -98,7 +98,7 @@ function isTrustedReleaseDownload(downloadUrl: string, version: string, assetNam
     return url.protocol === 'https:'
       && url.hostname === 'github.com'
       && !url.username && !url.password && !url.port && !url.search && !url.hash
-      && url.pathname === `/charlotteamian/Fortuna/releases/download/v${version}/${assetName}`;
+      && url.pathname === `/charlottezlj/Fortuna/releases/download/v${version}/${assetName}`;
   } catch {
     return false;
   }
@@ -125,7 +125,7 @@ export function parseGitHubRelease(payload: GitHubReleasePayload, currentVersion
   }
 
   const releaseUrl = typeof payload.html_url === 'string' ? payload.html_url : '';
-  if (releaseUrl !== `https://github.com/charlotteamian/Fortuna/releases/tag/v${latestVersion}`) {
+  if (releaseUrl !== `https://github.com/charlottezlj/Fortuna/releases/tag/v${latestVersion}`) {
     throw new Error('UNTRUSTED_RELEASE_URL');
   }
 
