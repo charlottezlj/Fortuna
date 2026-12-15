@@ -1,4 +1,4 @@
-node_modules/
+node_modules
 dist/
 build/
 *.apk
@@ -8,6 +8,10 @@ build/
 .claude/
 .codex-attachments/
 .workbuddy/
+.worktrees/
+.plan/
+.audit/
+**/__pycache__/
 AGENTS.md
 CLAUDE.md
 

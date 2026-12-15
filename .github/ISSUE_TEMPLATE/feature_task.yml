@@ -1,0 +1,33 @@
+name: Feature / Engineering Task (Agent-Ready)
+description: Define a scoped feature or engineering task with testable acceptance criteria.
+title: "[feat] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: 1-2 sentences describing the desired user-facing or engineering outcome.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance Criteria
+      description: 3-7 verifiable pass/fail checks.
+      placeholder: |
+        1. ...
+        2. ...
+        3. All unit tests, lint, build, and engineering checks pass.
+    validations:
+      required: true
+  - type: input
+    id: scope
+    attributes:
+      label: Expected File Scope (optional)
+      placeholder: "e.g., src/lib/tradingFee.ts, scripts/tradingFee.test.ts"
+  - type: input
+    id: forbid
+    attributes:
+      label: Out-of-Scope / Forbidden Paths (optional)
+      placeholder: "e.g., android/**, ios/**, package.json"
