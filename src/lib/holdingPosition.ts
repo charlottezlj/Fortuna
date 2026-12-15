@@ -327,6 +327,20 @@ interface PendingSell {
 }
 
 /**
+ * Shared chronological comparator for holding transactions.
+ * Same-day execution order is encoded into `createdAt` (including by screenshot import),
+ * with deterministic `id` tie-breaking so accounting and validation always agree.
+ */
+export function compareHoldingTxnsChronologically(
+  a: Pick<HoldingTxnLike, 'id' | 'date' | 'createdAt'>,
+  b: Pick<HoldingTxnLike, 'id' | 'date' | 'createdAt'>,
+): number {
+  return a.date.localeCompare(b.date)
+    || a.createdAt - b.createdAt
+    || (a.id ?? '').localeCompare(b.id ?? '');
+}
+
+/**
  * Same-day T+0 matching (both buy-then-sell and sell-then-buy) + LIFO lot accounting,
  * with each fill's stored fee (or the automatic fee when none is stored) and broker-style diluted cost.
  */
@@ -339,10 +353,10 @@ export function analyzeHoldingPosition(
 
   const normalized = txns.map((tx, index) => ({ tx, txnId: tx.id ?? `__txn_${index}`, index }));
   normalized.sort(
-    (a, b) => a.tx.date.localeCompare(b.tx.date)
-      || a.tx.createdAt - b.tx.createdAt
-      || a.txnId.localeCompare(b.txnId)
-      || a.index - b.index,
+    (a, b) => compareHoldingTxnsChronologically(
+      { id: a.txnId, date: a.tx.date, createdAt: a.tx.createdAt },
+      { id: b.txnId, date: b.tx.date, createdAt: b.tx.createdAt },
+    ) || a.index - b.index,
   );
 
   const sharesByTxnId = new Map<string, number>();

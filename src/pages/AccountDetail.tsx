@@ -131,7 +131,11 @@ export default function AccountDetail({ accountId, onBack, onOpenApiSettings, ap
     setRefreshingMetal(false);
   };
 
-  useEffect(() => { void load(true); }, [load]);
+  useEffect(() => {
+    let cancelled = false;
+    void Promise.resolve().then(() => { if (!cancelled) void load(true); });
+    return () => { cancelled = true; };
+  }, [load]);
 
   const handleAddRecord = async () => {
     let amt: number;

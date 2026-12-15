@@ -1,9 +1,9 @@
 export const dividendSimplifiedZh = {
   div_check_grid_title: '生成的网格计划',
   div_check_grid_caption: '四买四卖，每档 25%。价格下方为目标税后股息率。',
-  div_check_grid_unavailable: '本次暂不能生成完整网格：',
+  div_check_grid_unavailable: "无法可靠定价",
   div_check_grid_missing: '尚无定价结果，重新检查后生成网格计划。',
-  div_check_evidence: '查看全部检查依据',
+  div_check_evidence: "其余原因与来源日期",
   div_check_join_to_save: '加入组合后，可预览并写入网格。',
   div_check_resume_title: '恢复已暂停的网格',
   div_check_resume_intro: '先更新本股检查，再确认是否恢复现有网格。',
@@ -25,7 +25,7 @@ export const dividendSimplifiedZh = {
   div_daily_refresh: '重新生成建议',
   div_daily_loading: '正在生成…',
   div_daily_old: '这是之前日期的建议，请重新生成今日建议。',
-  div_daily_changed: '计划、持仓或语言已变化，请重新生成建议。',
+  div_daily_changed: "计划、持仓、证据或语言已变化，请重新生成建议。",
   div_daily_save_failed: '建议已显示，但本机保存失败，请稍后重新生成。',
   div_daily_question: '请同时查看我已保存的股票计划和红利基金计划，告诉我今天优先做什么，不只看当前选中的策略。先用一句话说最值得做的事，再按优先级列出最多三项具体操作或等待条件。分别核对已保存的买卖档位、基金入场和卖出条件、预算、已有持仓及手动暂停状态；股票与基金预算分别列示，不能相加当作可用资金。报价或参考资料过期、获取失败时，明确受影响的判断与下一步；未触发就说等待，不必每天交易。不要生成或修改网格、预算、持仓或暂停状态。用简洁中文在首页直接回答。',
 };
@@ -33,9 +33,9 @@ export const dividendSimplifiedZh = {
 export const dividendSimplifiedEn: Record<keyof typeof dividendSimplifiedZh, string> = {
   div_check_grid_title: 'Generated grid plan',
   div_check_grid_caption: 'Four buy and four sell levels, 25% each. Target after-tax yields appear below prices.',
-  div_check_grid_unavailable: 'A complete new grid is unavailable: ',
+  div_check_grid_unavailable: "Reliable pricing unavailable",
   div_check_grid_missing: 'No pricing result yet. Refresh the checks to generate a grid.',
-  div_check_evidence: 'View all check evidence',
+  div_check_evidence: "Other reasons, sources and dates",
   div_check_join_to_save: 'Add to the portfolio to preview and save this grid.',
   div_check_resume_title: 'Resume the paused grid',
   div_check_resume_intro: 'Refresh this stock’s checks before choosing whether to resume its saved grid.',
@@ -57,7 +57,7 @@ export const dividendSimplifiedEn: Record<keyof typeof dividendSimplifiedZh, str
   div_daily_refresh: 'Refresh advice',
   div_daily_loading: 'Preparing…',
   div_daily_old: 'This advice is from an earlier date. Refresh it for today.',
-  div_daily_changed: 'The plan, holdings or language have changed. Refresh this advice.',
+  div_daily_changed: "Plans, holdings, evidence or language changed. Generate advice again.",
   div_daily_save_failed: 'The advice is shown, but saving on this device failed. Try generating it again later.',
   div_daily_question: 'Review BOTH my saved stock plan and dividend fund plan, not only the selected strategy. Tell me what to prioritise today. Start with one sentence, then list at most three specific next steps or waiting conditions in priority order. Check the saved buy/sell levels, fund entry and exit conditions, budgets, recorded holdings and manual buying pauses. Keep stock and fund budgets separate; do not add them into available cash. Explain exactly which judgement is affected by missing, dated or failed data and the next check. If no condition is reached, say to wait; trading every day is unnecessary. Do not generate or modify grids, budgets, holdings or pause settings. Give a concise answer directly on the home page.',
 };

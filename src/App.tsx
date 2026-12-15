@@ -46,11 +46,11 @@ function App() {
   const prevLocationRef = useRef<string>(tab);
   const restoreScrollTimersRef = useRef<number[]>([]);
   const mainScrollEl = () => document.querySelector<HTMLElement>('main.app-content');
-  const clearRestoreTimers = () => {
+  const clearRestoreTimers = useCallback(() => {
     restoreScrollTimersRef.current.forEach(timer => window.clearTimeout(timer));
     restoreScrollTimersRef.current = [];
-  };
-  const restoreMainScroll = (key: string, attempts = 4) => {
+  }, []);
+  const restoreMainScroll = useCallback((key: string, attempts = 4) => {
     clearRestoreTimers();
     const target = scrollPositionsRef.current[key] ?? 0;
     const mainNow = mainScrollEl();
@@ -66,16 +66,16 @@ function App() {
         }
       }, attempt * 120));
     }
-  };
-  const switchTab = (nextTab: Tab) => {
+  }, [clearRestoreTimers]);
+  const switchTab = useCallback((nextTab: Tab) => {
     if (nextTab === tab) return;
     const main = mainScrollEl();
     if (main) scrollPositionsRef.current[tab] = main.scrollTop;
     prevLocationRef.current = nextTab;
     setTab(nextTab);
-  };
+  }, [tab]);
 
-  const refresh = () => setRefreshKey(k => k + 1);
+  const refresh = useCallback(() => setRefreshKey(k => k + 1), []);
 
   const applySettings = useCallback((s: Settings) => {
     setSettings(s);
@@ -113,7 +113,11 @@ function App() {
     }
   }, [applySettings]);
 
-  useEffect(() => { void loadSettings(); }, [loadSettings]);
+  useEffect(() => {
+    let cancelled = false;
+    void Promise.resolve().then(() => { if (!cancelled) void loadSettings(); });
+    return () => { cancelled = true; };
+  }, [loadSettings]);
 
   useEffect(() => {
     const openDividendSettings = () => setDividendApiSettingsOpen(true);
@@ -132,7 +136,7 @@ function App() {
     }
     restoreMainScroll(locationKey);
     return () => { clearRestoreTimers(); };
-  }, [tab]);
+  }, [tab, clearRestoreTimers, restoreMainScroll]);
 
   useEffect(() => {
     const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
@@ -141,15 +145,17 @@ function App() {
     return () => mediaQuery.removeEventListener('change', handler);
   }, [loadSettings, settings?.themeMode]);
 
+  const settingsPrimaryCurrency = settings?.primaryCurrency;
+  const settingsGoldPriceSource = settings?.goldPriceSource;
   useEffect(() => {
-    if (!settings) return;
+    if (!settingsPrimaryCurrency) return;
     const timer = window.setTimeout(() => {
-      void refreshRatesInBackground(settings.primaryCurrency, settings.goldPriceSource ?? 'international')
+      void refreshRatesInBackground(settingsPrimaryCurrency, settingsGoldPriceSource ?? 'international')
         .then(updated => { if (updated) schedulePortableSnapshot('market-data-refreshed'); })
         .catch(error => console.warn('Background market-data refresh failed', error));
     }, 1800);
     return () => window.clearTimeout(timer);
-  }, [settings?.goldPriceSource, settings?.primaryCurrency]);
+  }, [settingsGoldPriceSource, settingsPrimaryCurrency]);
 
   useEffect(() => {
     if (!settings || (settings.automaticSnapshotSchemaVersion ?? 0) >= CURRENT_AUTOMATIC_SNAPSHOT_SCHEMA_VERSION) return;
@@ -197,12 +203,12 @@ function App() {
     if (main) scrollPositionsRef.current.record = main.scrollTop;
     setEditingAccountId(id);
   };
-  const closeAccount = () => {
+  const closeAccount = useCallback(() => {
     setEditingAccountId(null);
     refresh();
     // RecordPage remounts asynchronously (loading → data); retry the restore a few times.
     restoreMainScroll('record', 4);
-  };
+  }, [refresh, restoreMainScroll]);
 
   // Android back gesture walks the SPA back one level (B1) instead of closing the Activity.
   // Registered on every navigation-state change so the native side always sees fresh state.

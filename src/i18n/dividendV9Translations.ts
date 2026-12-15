@@ -4,13 +4,10 @@ export const dividendV9Zh = {
   div_v2_pricing_gap_earnings_cap_unchecked: '缺少最近年报每股收益，未能核对分红是否超过盈利；价格仍按已实施分红计算。',
   div_v2_pricing_gap_latest_annual_loss: '最近年度每股收益不为正，分红缺少当年盈利支撑，不生成股息率价格。',
   // Restored sustainability prompts, aligned with the engine wording.
-  div_v2_pricing_gap_payout_above_100: '最近年度派息率超过100%，分红高于当年盈利，持续性存疑。',
-  div_v2_pricing_gap_fcf_below_150: '近三年有年度自由现金流对分红的覆盖不足150%，网格价格未据此调整。',
   // Ledger flags for the earnings limit.
   div_ledger_issue_earnings_unchecked: '缺少最近年报每股收益，分红是否超过盈利未能核对。',
   div_ledger_issue_earnings_non_positive: '最近年度每股收益不为正，分红缺少当年盈利支撑，定价基数按 0 处理。',
   div_ledger_issue_capped: '已实施分红高于最近年报每股收益，定价基数已按每股收益封顶。',
-  div_ledger_implemented: '已实施税前分红／股',
   div_ledger_earnings_cap: '盈利上限（最近年报每股收益／股）',
   // Pricing card: implemented cash stays visible beside the capped base.
   div_classic_implemented_dividend: '已实施税前分红／股',
@@ -36,26 +33,19 @@ export const dividendV9Zh = {
   div_cleanup_done: '已清理 {{count}} 只股票。',
   div_cleanup_error: '清理失败，请重试。',
   // The gross figure on the pricing card is the capped pricing base, not raw implemented cash.
-  div_classic_gross_dividend: '定价用税前分红基数／股',
-  div_classic_dividend_basis: '定价基数 = min(已实施分红, 最近年报每股收益) ×（1 − 计划税率 {{tax}}）。历史金额不等于未来一年分红承诺。',
 };
 
 export const dividendV9En: Record<keyof typeof dividendV9Zh, string> = {
   div_v2_pricing_gap_dividend_capped_at_earnings: 'Implemented cash exceeds the latest annual EPS; the pricing base is limited to that EPS.',
   div_v2_pricing_gap_earnings_cap_unchecked: 'The latest annual EPS is unavailable, so cash was not compared with earnings; prices use implemented cash.',
   div_v2_pricing_gap_latest_annual_loss: 'The latest annual EPS is not positive, so the dividend lacks that year\'s earnings support; no yield prices are generated.',
-  div_v2_pricing_gap_payout_above_100: 'The latest annual payout exceeds 100% of earnings; its sustainability is in doubt.',
-  div_v2_pricing_gap_fcf_below_150: 'Free cash flow covered less than 150% of the dividend in a recent year; grid prices are not adjusted for this.',
   div_ledger_issue_earnings_unchecked: 'The latest annual EPS is unavailable, so cash was not compared with earnings.',
   div_ledger_issue_earnings_non_positive: 'The latest annual EPS is not positive, so the dividend lacks that year\'s earnings support; the pricing base is 0.',
   div_ledger_issue_capped: 'Implemented cash exceeds the latest annual EPS; the pricing base is limited to that EPS.',
-  div_ledger_implemented: 'Implemented pretax dividend / share',
   div_ledger_earnings_cap: 'Earnings limit (latest annual EPS / share)',
   div_classic_implemented_dividend: 'Implemented pretax dividend / share',
   div_classic_earnings_limit: 'Earnings limit (latest annual EPS)',
   div_classic_earnings_limit_applied: 'Implemented cash CNY {{implemented}} exceeds the latest annual EPS CNY {{cap}} ({{report}}); the pricing base is limited to that EPS.',
-  div_classic_gross_dividend: 'Pretax pricing base / share',
-  div_classic_dividend_basis: 'Pricing base = min(implemented cash, latest annual EPS) × (1 − planned tax {{tax}}). Past payments do not promise next year\'s dividend.',
   div_price_mode: 'Pricing method',
   div_price_mode_yield: 'Yield pricing (auto grid)',
   div_price_mode_manual: 'Manual prices (yield not applicable)',

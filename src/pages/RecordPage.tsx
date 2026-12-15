@@ -84,7 +84,11 @@ export default function RecordPage({ onOpenAccount }: Props) {
     }
   }, [appSettings]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    let cancelled = false;
+    void Promise.resolve().then(() => { if (!cancelled) void load(); });
+    return () => { cancelled = true; };
+  }, [load]);
 
   useEffect(() => {
     const onRatesRefreshed = () => { void load(false); };

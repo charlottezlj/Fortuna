@@ -150,8 +150,11 @@ export default function DividendPage({
 
   useEffect(() => {
     alive.current = true;
-    void load().catch(() => {
-      if (alive.current) setError(t('div_load_error'));
+    void Promise.resolve().then(() => {
+      if (!alive.current) return;
+      void load().catch(() => {
+        if (alive.current) setError(t('div_load_error'));
+      });
     });
     const onFocus = () => {
       void load().catch(() => setError(t('div_load_error')));

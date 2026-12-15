@@ -18,6 +18,11 @@ export default function DividendAdvisorSettings({ focus = false }: { focus?: boo
   const [config, setConfig] = useState<DividendAdvisorConfig>(EMPTY_CONFIG);
   const [saved, setSaved] = useState<DividendAdvisorConfig | null>(null);
   const [expanded, setExpanded] = useState(focus);
+  const [prevFocus, setPrevFocus] = useState(focus);
+  if (focus !== prevFocus) {
+    setPrevFocus(focus);
+    if (focus) setExpanded(true);
+  }
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -36,7 +41,7 @@ export default function DividendAdvisorSettings({ focus = false }: { focus?: boo
     return () => { active = false; mounted.current = false; };
   }, [t]);
   useEffect(() => {
-    if (focus && !loading) { setExpanded(true); sectionRef.current?.scrollIntoView({ block: 'start' }); }
+    if (focus && !loading) { sectionRef.current?.scrollIntoView({ block: 'start' }); }
   }, [focus, loading]);
 
   const describeError = (cause: unknown) => cause instanceof DividendAdvisorError

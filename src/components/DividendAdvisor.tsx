@@ -126,10 +126,11 @@ export default function DividendAdvisor({ onUpdated, amountVisible, planManageme
     if (originScroll.current) originScroll.current.element.scrollTop = originScroll.current.top;
   }, [endSession]);
   useEffect(() => {
+    const currentSession = session.current;
     const syncRoute = () => {
       const open = window.location.hash === DIVIDEND_ADVISOR_READER_HASH;
-      if (!open && session.current.open) endSession();
-      else if (open) { session.current.open = true; setReaderOpen(true); }
+      if (!open && currentSession.open) endSession();
+      else if (open) { currentSession.open = true; setReaderOpen(true); }
       if (!open && originScroll.current) originScroll.current.element.scrollTop = originScroll.current.top;
     };
     // Backgrounding is a pause in the same visit. Preserve the portal, current
@@ -141,7 +142,7 @@ export default function DividendAdvisor({ onUpdated, amountVisible, planManageme
       window.removeEventListener('popstate', syncRoute); window.removeEventListener('hashchange', syncRoute);
       // Every submitted question was saved before research/network work starts.
       // Archiving on unmount only clears selection and never deletes a saved turn.
-      if (session.current.open) endSession();
+      if (currentSession.open) endSession();
     };
   }, [endSession]);
   const openSettings = () => {

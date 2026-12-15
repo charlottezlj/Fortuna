@@ -38,9 +38,9 @@ export function useDividendQuotes(targetKey: string, onUpdated: () => Promise<un
   }, [manualBusy, onUpdated]);
   useEffect(() => {
     if (!targetKey) return;
-    void refresh(true);
-    const wake = () => { void refresh(); };
     let disposed = false;
+    void Promise.resolve().then(() => { if (!disposed) void refresh(true); });
+    const wake = () => { void refresh(); };
     const listeners: NonNullable<Awaited<ReturnType<typeof addPortableSnapshotBackgroundListener>>>[] = [];
     for (const job of [
       addPortableSnapshotBackgroundListener(() => { nativeActive.current = false; }),

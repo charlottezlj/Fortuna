@@ -27,10 +27,16 @@ export default function DividendFundWorkbench({ plan, checks, amountVisible, onS
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [search, setSearch] = useState('');
-  useEffect(() => {
-    setBudget(optionalNumber(plan.budgetMinor, 100)); setMode(plan.mode); setEntryRule(plan.entryRule);
-    setDrawdown(String(plan.drawdownBps / 100)); setIndexYield(String(plan.indexYieldBps / 100));
-  }, [plan.budgetMinor, plan.mode, plan.entryRule, plan.drawdownBps, plan.indexYieldBps]);
+  const planSyncKey = `${plan.budgetMinor ?? ''}|${plan.mode}|${plan.entryRule}|${plan.drawdownBps}|${plan.indexYieldBps}`;
+  const [syncedPlanKey, setSyncedPlanKey] = useState(planSyncKey);
+  if (syncedPlanKey !== planSyncKey) {
+    setSyncedPlanKey(planSyncKey);
+    setBudget(optionalNumber(plan.budgetMinor, 100));
+    setMode(plan.mode);
+    setEntryRule(plan.entryRule);
+    setDrawdown(String(plan.drawdownBps / 100));
+    setIndexYield(String(plan.indexYieldBps / 100));
+  }
   const money = (minor: number) => amountVisible ? `¥${number(minor / 100)}` : '••••';
   const allocation = dividendFundAllocation(plan);
   const persist = async (event: React.FormEvent) => {

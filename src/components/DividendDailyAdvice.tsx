@@ -45,10 +45,10 @@ export default function DividendDailyAdvice({ config, disabled, amountVisible, p
   }, [t, fundOnly]);
   useEffect(() => { if (disabled) { checkController.current?.abort(); explanationController.current?.abort(); } }, [disabled]);
   useEffect(() => {
-    if (!amountVisible || explanationController.current && current?.planKey !== planKey) {
+    if (!amountVisible || (explanationController.current && current?.planKey !== planKey)) {
       explanationController.current?.abort(); setExplanation('');
     }
-  }, [amountVisible, planKey]);
+  }, [amountVisible, planKey, current?.planKey]);
   const generate = async (retryKey?: string) => {
     if (disabled || !ready || lock.current || !amountVisible) return;
     const request = new AbortController(); checkController.current = request; lock.current = true;

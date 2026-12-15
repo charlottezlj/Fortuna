@@ -5,6 +5,7 @@ import { getDefaultHoldingModeForCategory, getHoldingMode, usesBalanceHoldings }
 import {
   analyzeHoldingPosition,
   calculateAutoTxnFee,
+  compareHoldingTxnsChronologically,
   computeBalanceHoldingPosition,
   computeHoldingPnl,
   computeHoldingPosition,
@@ -82,12 +83,22 @@ export async function updateHolding(
 }
 
 export async function deleteHolding(id: string): Promise<void> {
-  const h = await db.holdings.get(id);
-  await db.transaction('rw', [db.holdingTxns, db.holdings], async () => {
+  let deletedHolding: Holding | undefined;
+  let isPortfolioAccount = false;
+  await db.transaction('rw', [db.accounts, db.holdingTxns, db.priceMonitors, db.holdings], async () => {
+    deletedHolding = await db.holdings.get(id);
+    if (deletedHolding) {
+      const account = await db.accounts.get(deletedHolding.accountId);
+      isPortfolioAccount = Boolean(account?.portfolio);
+    }
     await db.holdingTxns.where('holdingId').equals(id).delete();
+    await db.priceMonitors.filter(monitor => monitor.holdingId === id).delete();
     await db.holdings.delete(id);
   });
-  if (h) await syncPortfolioSnapshot(h.accountId);
+  if (deletedHolding) {
+    if (isPortfolioAccount) await syncPortfolioSnapshot(deletedHolding.accountId);
+    else requestPortableSnapshot('holding-deleted');
+  }
 }
 
 // ---- Transactions ----
@@ -141,54 +152,116 @@ async function resolveStoredTxnFee(
   return { fee: calculateAutoTxnFee(input, multiplier, terms), feeSource: 'auto' };
 }
 
-/** The shares a sell dated `date` can still dispose of, given the ledger up to that date. */
-async function sellableSharesAt(holdingId: string, date: string, excludeTxnId?: string): Promise<number> {
-  const holding = await db.holdings.get(holdingId);
-  if (!holding) return Infinity;
-  const account = await db.accounts.get(holding.accountId);
-  if (getHoldingMode(account?.category ?? '', holding) === 'balance') return Infinity;
-  const txns = (await db.holdingTxns.where('holdingId').equals(holdingId).toArray())
-    .filter(tx => tx.id !== excludeTxnId && tx.date <= date)
-    .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt);
-  let available = 0;
-  for (const tx of txns) {
-    if (tx.quantitySnapshot != null) available = Math.max(0, tx.quantitySnapshot);
-    else if (tx.kind === 'buy') available += tx.shares;
-    else available -= Math.min(tx.shares, available);
-  }
-  return Math.max(0, available);
+function sanitizeHoldingTxnInput(input: HoldingTxnInput, preserveExplicitUndefined: boolean): HoldingTxnInput {
+  const out: HoldingTxnInput = {
+    date: input.date,
+    kind: input.kind,
+    shares: input.shares,
+    price: input.price,
+  };
+  if (input.executionTime !== undefined) out.executionTime = input.executionTime;
+  else if (preserveExplicitUndefined && Object.prototype.hasOwnProperty.call(input, 'executionTime')) out.executionTime = undefined;
+  if (input.fee !== undefined) out.fee = input.fee;
+  else if (preserveExplicitUndefined && Object.prototype.hasOwnProperty.call(input, 'fee')) out.fee = undefined;
+  if (input.balanceSnapshot !== undefined) out.balanceSnapshot = input.balanceSnapshot;
+  else if (preserveExplicitUndefined && Object.prototype.hasOwnProperty.call(input, 'balanceSnapshot')) out.balanceSnapshot = undefined;
+  if (input.note !== undefined) out.note = input.note;
+  else if (preserveExplicitUndefined && Object.prototype.hasOwnProperty.call(input, 'note')) out.note = undefined;
+  return out;
 }
 
 /**
- * A sell the position cannot cover is rejected instead of being silently truncated.
- * Truncation mis-stated the position and still charged the fill its fee (audit A1).
+ * Validate the complete chronological transaction timeline for a unit holding.
+ * Uses the exact same comparator as analyzeHoldingPosition so accounting and validation always agree,
+ * rejects balanceSnapshot on unit holdings, and blocks any sell underflow across the full timeline.
  */
-async function assertSellWithinPosition(holdingId: string, input: HoldingTxnInput, excludeTxnId?: string): Promise<void> {
-  if (input.kind !== 'sell' || !(input.shares > 0)) return;
-  if (input.balanceSnapshot != null) return;
-  const sellable = await sellableSharesAt(holdingId, input.date, excludeTxnId);
-  if (sellable === Infinity) return;
-  if (input.shares > sellable + 1e-9) throw new Error('SELL_EXCEEDS_AVAILABLE');
+async function assertHoldingTimelineValid(
+  holding: Holding,
+  account: { category: string } | undefined,
+  proposedTxn: HoldingTxn,
+  excludeTxnId?: string,
+  preloadedTxns?: HoldingTxn[],
+): Promise<void> {
+  if (getHoldingMode(account?.category ?? '', holding) === 'balance') return;
+  if (proposedTxn.balanceSnapshot != null) {
+    throw new Error('BALANCE_SNAPSHOT_UNSUPPORTED_FOR_UNIT_HOLDING');
+  }
+  const source = preloadedTxns ?? await db.holdingTxns.where('holdingId').equals(holding.id).toArray();
+  const existing = excludeTxnId ? source.filter(tx => tx.id !== excludeTxnId) : source;
+  const timeline = [...existing, proposedTxn].sort(compareHoldingTxnsChronologically);
+  let available = 0;
+  for (const tx of timeline) {
+    if (tx.quantitySnapshot != null) {
+      available = Math.max(0, tx.quantitySnapshot);
+    } else if (tx.kind === 'buy') {
+      available += tx.shares;
+    } else if (tx.shares > 0) {
+      if (tx.shares > available + 1e-9) throw new Error('SELL_EXCEEDS_AVAILABLE');
+      available = Math.max(0, available - tx.shares);
+    }
+  }
 }
 
 export async function addHoldingTxn(accountId: string, holdingId: string, input: HoldingTxnInput): Promise<string> {
   const id = uuidv4();
-  await assertSellWithinPosition(holdingId, input);
-  const storedFee = await resolveStoredTxnFee(holdingId, input);
-  await db.holdingTxns.add({ id, accountId, holdingId, createdAt: Date.now(), ...input, ...storedFee });
-  await touchPriceFromTxn(holdingId, input);
+  const sanitized = sanitizeHoldingTxnInput(input, false);
+  await db.transaction('rw', [db.settings, db.accounts, db.holdings, db.holdingTxns], async () => {
+    const [holding, account, existingTxns] = await Promise.all([
+      db.holdings.get(holdingId),
+      db.accounts.get(accountId),
+      db.holdingTxns.where('holdingId').equals(holdingId).toArray(),
+    ]);
+    if (!holding) throw new Error('HOLDING_NOT_FOUND');
+    if (!account || holding.accountId !== accountId) throw new Error('HOLDING_ACCOUNT_MISMATCH');
+    const storedFee = await resolveStoredTxnFee(holdingId, sanitized);
+    const maxExistingCreatedAt = existingTxns.reduce((max, tx) => Math.max(max, tx.createdAt), 0);
+    if (!Number.isSafeInteger(maxExistingCreatedAt) || maxExistingCreatedAt >= Number.MAX_SAFE_INTEGER) {
+      throw new Error('HOLDING_TXN_TIMESTAMP_OVERFLOW');
+    }
+    const createdAt = Math.max(Date.now(), maxExistingCreatedAt + 1);
+    if (!Number.isSafeInteger(createdAt) || createdAt <= maxExistingCreatedAt) {
+      throw new Error('HOLDING_TXN_TIMESTAMP_OVERFLOW');
+    }
+    const createdTxn: HoldingTxn = {
+      ...sanitized,
+      ...storedFee,
+      id,
+      accountId,
+      holdingId,
+      createdAt,
+    };
+    await assertHoldingTimelineValid(holding, account, createdTxn, undefined, existingTxns);
+    await db.holdingTxns.add(createdTxn);
+    await touchPriceFromTxn(holdingId, sanitized);
+  });
   await syncPortfolioSnapshot(accountId);
   return id;
 }
 
 export async function updateHoldingTxn(txnId: string, input: HoldingTxnInput): Promise<void> {
-  const txn = await db.holdingTxns.get(txnId);
-  if (!txn) return;
-  await assertSellWithinPosition(txn.holdingId, input, txnId);
-  const storedFee = await resolveStoredTxnFee(txn.holdingId, input, txn);
-  await db.holdingTxns.update(txnId, { ...input, ...storedFee });
-  await touchPriceFromTxn(txn.holdingId, input);
-  await syncPortfolioSnapshot(txn.accountId);
+  const sanitized = sanitizeHoldingTxnInput(input, true);
+  const updatedAccountId = await db.transaction('rw', [db.settings, db.accounts, db.holdings, db.holdingTxns], async () => {
+    const txn = await db.holdingTxns.get(txnId);
+    if (!txn) return null;
+    const [holding, account] = await Promise.all([db.holdings.get(txn.holdingId), db.accounts.get(txn.accountId)]);
+    if (!holding) throw new Error('HOLDING_NOT_FOUND');
+    if (!account || holding.accountId !== txn.accountId) throw new Error('HOLDING_ACCOUNT_MISMATCH');
+    const storedFee = await resolveStoredTxnFee(txn.holdingId, sanitized, txn);
+    const nextTxn: HoldingTxn = {
+      ...txn,
+      ...sanitized,
+      ...storedFee,
+      id: txn.id,
+      accountId: txn.accountId,
+      holdingId: txn.holdingId,
+      createdAt: txn.createdAt,
+    };
+    await assertHoldingTimelineValid(holding, account, nextTxn, txnId);
+    await db.holdingTxns.update(txnId, { ...sanitized, ...storedFee });
+    await touchPriceFromTxn(txn.holdingId, sanitized);
+    return txn.accountId;
+  });
+  if (updatedAccountId) await syncPortfolioSnapshot(updatedAccountId);
 }
 
 /**
@@ -478,7 +551,7 @@ function tradeFingerprint(trade: Pick<HoldingTxn, 'date' | 'kind' | 'shares' | '
 
 function validateTradeTimeline(txns: HoldingTxn[]): void {
   let shares = 0;
-  for (const txn of [...txns].sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt)) {
+  for (const txn of [...txns].sort(compareHoldingTxnsChronologically)) {
     if (txn.quantitySnapshot !== undefined) shares = txn.quantitySnapshot;
     else if (txn.kind === 'buy') shares += txn.shares;
     else {

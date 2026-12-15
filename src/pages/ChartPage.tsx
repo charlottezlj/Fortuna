@@ -19,6 +19,52 @@ type AssetPieDatum = { name: string; value: number; category: string; currency: 
 type TooltipPayload = { name: string; value: number; color?: string };
 type TooltipProps = { active?: boolean; payload?: TooltipPayload[]; label?: string };
 
+function ChartCustomTooltip({
+  active,
+  payload,
+  label,
+  formatValue,
+}: TooltipProps & { formatValue: (n: number) => string }) {
+  if (!active || !payload?.length) return null;
+  return (
+    <div style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border)', borderRadius: 'var(--radius-sm)', padding: 'var(--sp-2) var(--sp-3)', fontSize: 'var(--fs-sm)', maxWidth: 280 }}>
+      <div style={{ fontWeight: 'var(--fw-semibold)', marginBottom: 4 }}>{label}</div>
+      {payload.map((p, i) => (
+        <div key={i} style={{ color: p.color, display: 'flex', justifyContent: 'space-between', gap: 12 }}>
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.name}</span>
+          <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 'var(--fw-semibold)', flexShrink: 0 }}>{formatValue(p.value)}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function ChartPnlTooltip({
+  active,
+  payload,
+  label,
+  formatSignedValue,
+  assetColor,
+  liabilityColor,
+  primaryCurrency,
+}: TooltipProps & {
+  formatSignedValue: (n: number) => string;
+  assetColor: string;
+  liabilityColor: string;
+  primaryCurrency: string;
+}) {
+  if (!active || !payload?.length) return null;
+  const v = payload[0].value;
+  return (
+    <div style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border)', borderRadius: 'var(--radius-sm)', padding: 'var(--sp-2) var(--sp-3)', fontSize: 'var(--fs-sm)' }}>
+      <div style={{ fontWeight: 'var(--fw-semibold)', marginBottom: 4 }}>{label}</div>
+      <div style={{ fontFamily: 'var(--font-mono)', fontWeight: 'var(--fw-semibold)', color: v >= 0 ? assetColor : liabilityColor }}>
+        {formatSignedValue(v)} {primaryCurrency}
+      </div>
+    </div>
+  );
+}
+
 
 /* Categorical palette — the tokens swap to deeper tones in light mode so
    every slice stays readable against the card background. */
@@ -146,20 +192,24 @@ export default function ChartPage() {
     }
   }, [t]);
 
-  useEffect(() => { void load(true); }, [load]);
+  useEffect(() => {
+    let cancelled = false;
+    void Promise.resolve().then(() => { if (!cancelled) void load(true); });
+    return () => { cancelled = true; };
+  }, [load]);
   useEffect(() => {
     const refresh = () => { void load(false); };
     window.addEventListener(RATES_REFRESHED_EVENT, refresh);
     return () => window.removeEventListener(RATES_REFRESHED_EVENT, refresh);
   }, [load]);
 
-  const filterDates = (dates: string[]) => {
+  const filterDates = useCallback((dates: string[]) => {
     if (timeRange === 'all' || timeRange === 'quarter' || timeRange === 'year') return dates;
     const now = new Date();
     const months = timeRange === '3m' ? 3 : timeRange === '6m' ? 6 : 12;
     const cutoff = new Date(now.getFullYear(), now.getMonth() - months, now.getDate());
     return dates.filter(d => parseLocalDate(d) >= cutoff);
-  };
+  }, [timeRange]);
 
   const masked = (text: string) => amountVisible ? text : '****';
 
@@ -175,33 +225,8 @@ export default function ChartPage() {
     return n.toFixed(0);
   };
 
-  const CustomTooltip = ({ active, payload, label }: TooltipProps) => {
-    if (!active || !payload?.length) return null;
-    return (
-      <div style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border)', borderRadius: 'var(--radius-sm)', padding: 'var(--sp-2) var(--sp-3)', fontSize: 'var(--fs-sm)', maxWidth: 280 }}>
-        <div style={{ fontWeight: 'var(--fw-semibold)', marginBottom: 4 }}>{label}</div>
-        {payload.map((p, i) => (
-          <div key={i} style={{ color: p.color, display: 'flex', justifyContent: 'space-between', gap: 12 }}>
-            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.name}</span>
-            <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 'var(--fw-semibold)', flexShrink: 0 }}>{masked(fmt(p.value))}</span>
-          </div>
-        ))}
-      </div>
-    );
-  };
-
-  const PnlTooltip = ({ active, payload, label }: TooltipProps) => {
-    if (!active || !payload?.length) return null;
-    const v = payload[0].value;
-    return (
-      <div style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border)', borderRadius: 'var(--radius-sm)', padding: 'var(--sp-2) var(--sp-3)', fontSize: 'var(--fs-sm)' }}>
-        <div style={{ fontWeight: 'var(--fw-semibold)', marginBottom: 4 }}>{label}</div>
-        <div style={{ fontFamily: 'var(--font-mono)', fontWeight: 'var(--fw-semibold)', color: v >= 0 ? themeColors.assetColor : themeColors.liabilityColor }}>
-          {masked((v >= 0 ? '+' : '') + fmt(v))} {primaryCurrency}
-        </div>
-      </div>
-    );
-  };
+  const formatTooltipValue = (v: number) => masked(fmt(v));
+  const formatPnlTooltipValue = (v: number) => masked((v >= 0 ? '+' : '') + fmt(v));
 
   // Build chart data
   const chartContent = useMemo(() => {
@@ -274,7 +299,7 @@ export default function ChartPage() {
     }, {})).sort((a, b) => b.value - a.value);
 
     return { totalAssetsData, netWorthData, breakdownData, breakdownKeys, currencyPieFinal, productPieFinal };
-  }, [chartData, timeRange, pieData, t]);
+  }, [chartData, filterDates, timeRange, pieData, t]);
 
   // Monthly realized P&L, windowed to the selected range (aggregated ranges show everything).
   const monthlyPnlView = useMemo(() => {
@@ -419,7 +444,7 @@ export default function ChartPage() {
             <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" />
             <XAxis dataKey="date" tick={{ fill: 'var(--text-muted)', fontSize: 'var(--fs-2xs)' }} />
             <YAxis tickFormatter={(v: number) => amountVisible ? fmt(v) : '****'} tick={{ fill: 'var(--text-muted)', fontSize: 'var(--fs-2xs)' }} width={45} />
-            <Tooltip content={<CustomTooltip />} />
+            <Tooltip content={<ChartCustomTooltip formatValue={formatTooltipValue} />} />
             <Line type="monotone" dataKey={dataKey} stroke={color} strokeWidth={2} dot={{ r: 2, fill: color }} />
           </LineChart>
         </ResponsiveContainer>
@@ -458,7 +483,7 @@ export default function ChartPage() {
                 <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" />
                 <XAxis dataKey="date" tick={{ fill: 'var(--text-muted)', fontSize: 'var(--fs-2xs)' }} />
                 <YAxis tickFormatter={(v: number) => amountVisible ? fmt(v) : '****'} tick={{ fill: 'var(--text-muted)', fontSize: 'var(--fs-2xs)' }} width={45} />
-                <Tooltip content={<CustomTooltip />} />
+                <Tooltip content={<ChartCustomTooltip formatValue={formatTooltipValue} />} />
                 {breakdownKeys.map((key, i) => (
                   <Line key={key} type="monotone" dataKey={t(key)}
                     stroke={COLORS[i % COLORS.length]} strokeWidth={2} dot={{ r: 2, fill: COLORS[i % COLORS.length] }} />
@@ -485,7 +510,17 @@ export default function ChartPage() {
                     <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" />
                     <XAxis dataKey="month" tickFormatter={(m: string) => m.slice(2)} tick={{ fill: 'var(--text-muted)', fontSize: 'var(--fs-2xs)' }} />
                     <YAxis tickFormatter={(v: number) => amountVisible ? fmt(v) : '****'} tick={{ fill: 'var(--text-muted)', fontSize: 'var(--fs-2xs)' }} width={45} />
-                    <Tooltip content={<PnlTooltip />} cursor={{ fill: 'var(--border-subtle)' }} />
+                    <Tooltip
+                      content={(
+                        <ChartPnlTooltip
+                          formatSignedValue={formatPnlTooltipValue}
+                          assetColor={themeColors.assetColor}
+                          liabilityColor={themeColors.liabilityColor}
+                          primaryCurrency={primaryCurrency}
+                        />
+                      )}
+                      cursor={{ fill: 'var(--border-subtle)' }}
+                    />
                     <ReferenceLine y={0} stroke="var(--border)" />
                     <Bar dataKey="realized" radius={[3, 3, 0, 0]}>
                       {monthlyPnlView.map((d, i) => (

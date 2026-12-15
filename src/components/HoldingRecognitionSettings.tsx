@@ -20,6 +20,11 @@ export default function HoldingRecognitionSettings({ focus = false }: { focus?: 
   const sectionRef = useRef<HTMLElement>(null);
   const [config, setConfig] = useState<HoldingRecognitionConfig>(EMPTY_CONFIG);
   const [expanded, setExpanded] = useState(focus);
+  const [prevFocus, setPrevFocus] = useState(focus);
+  if (focus !== prevFocus) {
+    setPrevFocus(focus);
+    if (focus) setExpanded(true);
+  }
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [savedConfig, setSavedConfig] = useState<HoldingRecognitionConfig | null>(null);
@@ -40,7 +45,7 @@ export default function HoldingRecognitionSettings({ focus = false }: { focus?: 
   }, [t]);
 
   useEffect(() => {
-    if (focus && !loading) { setExpanded(true); sectionRef.current?.scrollIntoView({ block: 'start' }); }
+    if (focus && !loading) { sectionRef.current?.scrollIntoView({ block: 'start' }); }
   }, [focus, loading]);
 
   const selectProvider = (id: string) => {

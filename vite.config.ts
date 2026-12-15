@@ -12,6 +12,22 @@ export default defineConfig({
   define: {
     __APP_VERSION__: JSON.stringify(packageJson.version),
   },
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: 'vendor-xlsx', test: /node_modules[\\/]xlsx/ },
+            { name: 'vendor-pdfjs', test: /node_modules[\\/]pdfjs-dist/ },
+            { name: 'vendor-recharts', test: /node_modules[\\/](recharts|victory-vendor|d3-)/ },
+            { name: 'vendor-dexie', test: /node_modules[\\/]dexie/ },
+            { name: 'i18n-locales', test: /src[\\/](locales|i18n)[\\/]/ },
+            { name: 'dividend-engine', test: /src[\\/](lib|services)[\\/]dividend/ },
+          ],
+        },
+      },
+    },
+  },
   server: {
     proxy: {
       // Quote APIs have no CORS headers; in the Capacitor app we use native HTTP,

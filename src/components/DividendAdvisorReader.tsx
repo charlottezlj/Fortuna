@@ -70,7 +70,7 @@ export default function DividendAdvisorReader({ messages, amountVisible, questio
 
   useEffect(() => {
     if (tab === 'chat' && messages.length) latestRef.current?.scrollIntoView({ block: 'start' });
-  }, [messages.length]);
+  }, [tab, messages.length]);
 
   useEffect(() => {
     if (scrollRef.current) scrollRef.current.scrollTop = panelScroll.current[tab] ?? 0;

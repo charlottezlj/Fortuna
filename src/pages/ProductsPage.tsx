@@ -34,7 +34,11 @@ export default function AccountPage() {
     }
   }, []);
 
-  useEffect(() => { void load(true); }, [load]);
+  useEffect(() => {
+    let cancelled = false;
+    void Promise.resolve().then(() => { if (!cancelled) void load(true); });
+    return () => { cancelled = true; };
+  }, [load]);
   useEffect(() => {
     const refresh = () => { void load(false); };
     window.addEventListener(RATES_REFRESHED_EVENT, refresh);

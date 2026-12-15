@@ -43,7 +43,6 @@ export const release370Zh = {
   holding_recalc_fees_hint: '按当前费率、最低佣金与印花税重新计算历史自动手续费；手动填写的单笔手续费不受影响。',
 
   // ---- Transaction form: fee terms preview ----
-  holding_txn_fee_hint: '留空按本标的费率 {{rate}}% 自动计算（最低佣金 {{min}}，卖出另收印花税 {{stamp}}%）；也可填入实际手续费覆盖单笔。',
   holding_txn_fee_terms_note: '最低佣金 {{min}}；卖出印花税 {{stamp}}%',
 };
 
@@ -92,6 +91,5 @@ export const release370En = {
   holding_recalc_fees_hint: 'Reprice past automatic fees at the current rate, minimum and stamp duty; manual per-fill fees are untouched.',
 
   // ---- Transaction form: fee terms preview ----
-  holding_txn_fee_hint: 'Leave blank to auto-calculate at {{rate}}% (minimum commission {{min}}, sells also pay {{stamp}}% stamp duty), or enter an exact fee to override this fill.',
   holding_txn_fee_terms_note: 'Minimum commission {{min}}; sell stamp duty {{stamp}}%',
 };

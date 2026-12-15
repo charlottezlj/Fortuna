@@ -212,11 +212,17 @@ export default function PlanPage() {
   }, [syncDividendSleeves]);
 
   useEffect(() => {
-    void load(true).then(() => {
-      void refreshPlanQuotes().then(res => {
-        if (res.updated > 0) void load(false);
-      }).catch(() => {});
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (cancelled) return;
+      void load(true).then(() => {
+        if (cancelled) return;
+        void refreshPlanQuotes().then(res => {
+          if (!cancelled && res.updated > 0) void load(false);
+        }).catch(() => {});
+      });
     });
+    return () => { cancelled = true; };
   }, [load]);
 
   useEffect(() => {
@@ -331,7 +337,7 @@ export default function PlanPage() {
       document.removeEventListener('keydown', onKeyDown);
       if (previousFocus?.isConnected) previousFocus.focus();
     };
-  }, [showForm, showTarget, showFundEdit, confirmDelete, targetItem, purchaseItem, saving]);
+  }, [showForm, showTarget, showFundEdit, confirmDelete, confirmDeleteTarget, targetItem, purchaseItem, saving]);
 
   const masked = (text: string) => amountVisible ? text : '****';
   // Format amounts without RMB symbol (¥)
