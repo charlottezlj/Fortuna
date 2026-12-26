@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { formatAmountCompact } from '../lib/amountFormat';
 import { initializeSettings, type Settings, type PlanItem, type PlanResourceAllocation, type PlanTargetRole } from '../db';
 import {
-  getPlanStatus, createPlanItem, createInitialPlanItems, updatePlanItem, movePlanItem, deletePlanItem, setPlanTargetTotal,
+  getPlanStatus, getGenericTargetActionGap, createPlanItem, createInitialPlanItems, updatePlanItem, movePlanItem, deletePlanItem, setPlanTargetTotal,
   createPlanTarget, updatePlanTarget, deletePlanTarget, inferDividendTargetRole, refreshPlanQuotes,
   splitScope, makeScope, makeAccountScope, makeHoldingScope, makeCashScope, MARKET_KEYS, MARKET_LABEL_KEYS, EQUITY_PLAN_CATEGORIES,
   type PlanStatus, type PlanItemStatus, type PlanTargetStatus, type UnplannedEntry, type MarketKey,
@@ -29,7 +29,6 @@ import { DIVIDEND_ADVISOR_READER_HASH } from '../lib/dividendAdvisorNavigation';
 import { useAppContext } from '../app-context';
 import {
   buildPresetLadderConfig,
-  computePlanDynamicMetrics,
   parseEditableLadderRows,
   planPercentFromInput,
   getResourceAllocation,
@@ -46,6 +45,7 @@ import {
   type PlanStockCard,
 } from '../lib/allocationPlan';
 import DividendPage from './DividendPage';
+import PriceMonitorPanel from '../components/PriceMonitorPanel';
 import DividendFundWorkbench from '../components/DividendFundWorkbench';
 import './PlanPage.css';
 import { RATES_REFRESHED_EVENT } from '../services/rateService';
@@ -957,16 +957,20 @@ export default function PlanPage() {
     amount: masked(fmt(tg.targetAmount)),
   });
 
-  const renderSubcatMetrics = (planValue: number, actualValue: number, gapValue: number) => {
+  const renderSubcatMetrics = (planValue: number, actualValue: number, gapValue: number | null) => {
     const progressPct = planValue > 0 ? (actualValue / planValue) * 100 : 0;
     return (
       <div className="plan-subcat-metrics">
         <div className="plan-scm"><b>{masked(fmt(planValue))}</b><span>{t('plan_subcat_plan_amount')}</span></div>
         <div className="plan-scm"><b>{masked(fmt(actualValue))}</b><span>{t('plan_subcat_actual')} {fmtPct(progressPct)}%</span></div>
-        <div className="plan-scm">
-          <b style={{ color: gapValue > 0 ? 'var(--warning)' : 'var(--asset-color)' }}>{masked(fmt(Math.abs(gapValue)))}</b>
-          <span>{gapValue > 0 ? t('plan_subcat_to_buy') : t('plan_subcat_to_trim')}</span>
-        </div>
+        {gapValue === null ? (
+          <div className="plan-scm"><b>—</b><span>{t('plan_tier_pending')}</span></div>
+        ) : (
+          <div className="plan-scm">
+            <b style={{ color: gapValue > 0 ? 'var(--warning)' : 'var(--asset-color)' }}>{masked(fmt(Math.abs(gapValue)))}</b>
+            <span>{gapValue > 0 ? t('plan_subcat_to_buy') : t('plan_subcat_to_trim')}</span>
+          </div>
+        )}
       </div>
     );
   };
@@ -1020,7 +1024,7 @@ const renderSubcatQuotaLabel = (item: PlanItemStatus, tg: PlanTargetStatus | und
     const fundActual = fundHolding?.primaryValue ?? 0;
     const resolved = resolveActiveLadderTier(sectorLadder, liveYieldPct > 0 ? liveYieldPct : undefined);
     const activePct = resolved?.activeRow.positionPercent ?? 100;
-    const dynamicTargetVal = Math.round(fundQuota * activePct) / 100;
+    const dynamicTargetVal = targetAmountFromPercent(fundQuota, activePct);
     const dynamicGap = Math.round((dynamicTargetVal - fundActual) * 100) / 100;
     const tolerance = Math.max(100, fundQuota * 0.015);
     const isAtTarget = Math.abs(dynamicGap) <= tolerance;
@@ -1061,7 +1065,7 @@ const renderSubcatQuotaLabel = (item: PlanItemStatus, tg: PlanTargetStatus | und
       <div className="plan-stock-subcard" key={fund.id}>
         <div className="plan-card-header-top">
           <span className="plan-subcard-name">{fund.name}{fund.code ? ` (${fund.code})` : ''}</span>
-          <span className={pillClass}>{pillText}</span>
+          <span className={resolved ? pillClass : 'plan-pill plan-pill-neutral'}>{resolved ? pillText : t('plan_tier_pending')}</span>
         </div>
         <div className="plan-card-sub">
           {t('plan_div_fund_quota_sub', {
@@ -1148,7 +1152,7 @@ const renderSubcatQuotaLabel = (item: PlanItemStatus, tg: PlanTargetStatus | und
                   {rows.map((row, rIdx) => {
                     const isCurrent = resolved?.activeIndex === rIdx;
                     const price = tierPrice(row.triggerValue);
-                    const rowAmt = fundQuota * (row.positionPercent / 100);
+                    const rowAmt = targetAmountFromPercent(fundQuota, row.positionPercent);
                     return (
                       <tr key={row.id} className={isCurrent ? 'row-active' : undefined}>
                         <th scope="row">{isCurrent ? '● ' : ''}{row.label ?? `${row.triggerValue.toFixed(1)}%`}</th>
@@ -1733,7 +1737,7 @@ const renderSubcatQuotaLabel = (item: PlanItemStatus, tg: PlanTargetStatus | und
         <span className="plan-subcat-title">{tg.name}<small>{subcatQuota(tg)}</small></span>
         <button type="button" className="plan-text-button" onClick={() => openEditTarget(item, tg)}>{t('edit')}</button>
       </div>
-      {renderSubcatMetrics(tg.targetAmount, tg.currentValue, tg.gapValue)}
+      {renderSubcatMetrics(tg.targetAmount, tg.currentValue, getGenericTargetActionGap(item, tg))}
       {tg.linkedProducts.filter(product => product.primaryValue !== 0).map(product => (
         <div className="plan-subcat-product" key={product.refKey}>
           <span>{product.name}</span>
@@ -1746,41 +1750,29 @@ const renderSubcatQuotaLabel = (item: PlanItemStatus, tg: PlanTargetStatus | und
   // Render a single plan item card (Plan A Layout)
   const renderItem = (item: PlanItemStatus, idx: number) => {
     const color = itemColor(idx);
-    const sym = item.ladderConfig?.symbol?.trim().toUpperCase();
-    const fallbackQuote = item.ladderConfig?.currentQuote
-      ?? (sym ? status.holdingValuesBySymbol?.[sym]?.lastPrice : undefined);
-    const dyn = computePlanDynamicMetrics(
-      {
-        targetValue: item.targetValue,
-        currentValue: item.currentValue,
-        planMode: item.planMode,
-        ladderConfig: item.ladderConfig,
-        stockCards: item.stockCards,
-      },
-      { overrideQuote: fallbackQuote && fallbackQuote > 0 ? fallbackQuote : undefined },
-    );
-
-    const activePct = dyn.activePositionPercent ?? 0;
-    const dynamicTargetVal = dyn.dynamicTargetValue;
-    const reserveNeededVal = dyn.reserveNeededValue;
-    const dynamicGap = dyn.dynamicGapValue; // + = need to buy, - = need to trim
+    const fundTarget = item.targets.find(tg => tg.role === 'dividend_fund');
+    const includesFund = item.mode === 'dividend' && (fundTarget?.targetAmount ?? 0) > 0;
+    const activePct = item.activePositionPercent ?? 0;
+    const dynamicTargetVal = item.dynamicTargetValue;
+    const reserveNeededVal = item.reserveNeededValue;
+    const dynamicGap = item.dynamicGapValue; // + = need to buy, - = need to trim
     const actualRatioOfFull = item.targetValue > 0 ? (item.currentValue / item.targetValue) * 100 : 0;
     const tolerance = Math.max(100, item.targetValue * 0.015);
     // Without a quote no ladder tier can be placed, so a gap is not a real trading cue.
-    const isAtTarget = !dyn.quoteMissing && Math.abs(dynamicGap) <= tolerance;
+    const isAtTarget = !item.quoteMissing && Math.abs(dynamicGap) <= tolerance;
     const notes = item.plannedPurchases ?? '';
 
-    const modeBadgeKey = dyn.mode === 'ladder'
+    const modeBadgeKey = item.mode === 'ladder'
       ? 'plan_mode_badge_ladder'
-      : dyn.mode === 'dividend'
+      : item.mode === 'dividend'
         ? 'plan_mode_badge_dividend'
-        : dyn.mode === 'stocks'
+        : item.mode === 'stocks'
           ? 'plan_mode_badge_stocks'
           : 'plan_mode_badge_simple';
 
-    const statusPillClass = dyn.mode === 'stocks'
+    const statusPillClass = item.mode === 'stocks'
       ? 'plan-pill plan-pill-neutral'
-      : dyn.quoteMissing
+      : item.quoteMissing
         ? 'plan-pill plan-pill-neutral'
         : isAtTarget
           ? 'plan-pill plan-pill-target'
@@ -1788,11 +1780,11 @@ const renderSubcatQuotaLabel = (item: PlanItemStatus, tg: PlanTargetStatus | und
             ? 'plan-pill plan-pill-buy'
             : 'plan-pill plan-pill-trim';
 
-    const statusPillText = dyn.mode === 'stocks'
+    const statusPillText = item.mode === 'stocks'
       ? t('plan_pill_stock_count', { count: item.stockCards?.length ?? 0 })
-      : dyn.quoteMissing
+      : item.quoteMissing
         ? t('plan_pill_no_quote')
-        : dyn.mode === 'simple'
+        : item.mode === 'simple' || includesFund
           ? isAtTarget
             ? t('plan_pill_simple_on_target')
             : dynamicGap > 0
@@ -1804,10 +1796,10 @@ const renderSubcatQuotaLabel = (item: PlanItemStatus, tg: PlanTargetStatus | und
               ? t('plan_pill_need_buy', { pct: fmtPct(activePct) })
               : t('plan_pill_need_trim', { pct: fmtPct(activePct) });
 
-    const effectiveLadder = dyn.mode === 'dividend' && (!item.ladderConfig || item.ladderConfig.rows.length === 0)
+    const effectiveLadder = item.mode === 'dividend' && (!item.ladderConfig || item.ladderConfig.rows.length === 0)
       ? buildPresetLadderConfig('dividend_yield')
       : item.ladderConfig;
-    const isDividendMode = dyn.mode === 'dividend';
+    const isDividendMode = item.mode === 'dividend';
 
     return (
       <article key={item.id} id={`plan-card-${item.id}`} className="plan-card" style={{ '--plan-color': color } as CSSProperties}>
@@ -1859,12 +1851,12 @@ const renderSubcatQuotaLabel = (item: PlanItemStatus, tg: PlanTargetStatus | und
             {!isDividendMode && effectiveLadder?.symbol && (
               <span> · {effectiveLadder.symbolName ? `${effectiveLadder.symbolName} (${effectiveLadder.symbol})` : effectiveLadder.symbol}</span>
             )}
-            {!isDividendMode && dyn.resolvedLadder && (
+            {!isDividendMode && item.resolvedLadder && (
               <span>
                 {' · '}
                 {effectiveLadder?.kind === 'yield'
-                  ? t('plan_sub_yield', { yield: fmtQuote(dyn.resolvedLadder.quote, 'yield') })
-                  : t('plan_sub_quote', { quote: fmtQuote(dyn.resolvedLadder.quote, effectiveLadder?.kind) })}
+                  ? t('plan_sub_yield', { yield: fmtQuote(item.resolvedLadder.quote, 'yield') })
+                  : t('plan_sub_quote', { quote: fmtQuote(item.resolvedLadder.quote, effectiveLadder?.kind) })}
               </span>
             )}
           </div>
@@ -1875,19 +1867,19 @@ const renderSubcatQuotaLabel = (item: PlanItemStatus, tg: PlanTargetStatus | und
         <div className="plan-metric-compare">
           {/* Grid Row 1: Labels */}
           <div className="plan-metric-label">
-            {dyn.mode === 'simple'
+            {item.mode === 'simple'
               ? t('plan_simple_target_col', { pct: fmtPct(item.targetPercent) })
-              : t('plan_dynamic_target_col', { pct: fmtPct(activePct) })}
+              : item.quoteMissing ? t('plan_tier_pending') : t('plan_dynamic_target_col', { pct: fmtPct(activePct) })}
           </div>
           <div className="plan-metric-label plan-metric-col-right">
             {t('plan_actual_full_ratio_col', {
-              pct: fmtPct(dyn.mode === 'simple' ? item.currentPercent : actualRatioOfFull),
+              pct: fmtPct(item.mode === 'simple' ? item.currentPercent : actualRatioOfFull),
             })}
           </div>
 
           {/* Grid Row 2: Big Amounts (Locked on the exact same horizontal baseline!) */}
           <div className="plan-metric-val">
-            {masked(fmt(dynamicTargetVal))}
+            {item.quoteMissing ? '—' : masked(fmt(dynamicTargetVal))}
           </div>
           <div className="plan-metric-val plan-metric-col-right">
             {masked(fmt(item.currentValue))}
@@ -1895,9 +1887,9 @@ const renderSubcatQuotaLabel = (item: PlanItemStatus, tg: PlanTargetStatus | und
 
           {/* Grid Row 3: Reserve & Action Diff Notes */}
           <div className="plan-metric-note">
-            {dyn.mode === 'simple'
+            {item.mode === 'simple'
               ? t('plan_simple_scope_note', { pct: fmtPct(item.targetPercent) })
-              : t('plan_reserve_needed_note', { amount: masked(fmt(reserveNeededVal)) })}
+              : item.quoteMissing ? t('plan_pill_no_quote') : t('plan_reserve_needed_note', { amount: masked(fmt(reserveNeededVal)) })}
           </div>
           <div
             className="plan-metric-note plan-metric-col-right"
@@ -1909,7 +1901,7 @@ const renderSubcatQuotaLabel = (item: PlanItemStatus, tg: PlanTargetStatus | und
                   : 'var(--danger)',
             }}
           >
-            {isAtTarget
+            {item.quoteMissing ? '—' : isAtTarget
               ? t('plan_diff_on_target', { amount: masked(fmt(Math.abs(dynamicGap))) })
               : dynamicGap > 0
                 ? t('plan_diff_need_buy', { amount: masked(fmt(Math.abs(dynamicGap))) })
@@ -1917,32 +1909,38 @@ const renderSubcatQuotaLabel = (item: PlanItemStatus, tg: PlanTargetStatus | und
           </div>
         </div>
 
+        {includesFund && fundTarget && (
+          <div className="plan-reserve-sub">
+            {t('plan_div_fund_basis', { amount: masked(fmt(Math.min(item.targetValue, fundTarget.targetAmount))) })}
+          </div>
+        )}
+
         {/* Next Step Action Bar for Ladder Modes (dividend uses sub-category grids instead) */}
-        {!isDividendMode && dyn.resolvedLadder && (dyn.resolvedLadder.nextBuyRow || dyn.resolvedLadder.nextSellRow) && (
+        {!isDividendMode && item.resolvedLadder && (item.resolvedLadder.nextBuyRow || item.resolvedLadder.nextSellRow) && (
           <div className="plan-next-bar">
             <span>
-              {dyn.resolvedLadder.nextBuyRow
+              {item.resolvedLadder.nextBuyRow
                 ? effectiveLadder?.kind === 'yield'
                   ? t('plan_next_yield_buy_hint', {
-                      val: fmtQuote(dyn.resolvedLadder.nextBuyRow.triggerValue, 'yield'),
-                      pct: fmtPct(dyn.resolvedLadder.nextBuyRow.positionPercent),
+                      val: fmtQuote(item.resolvedLadder.nextBuyRow.triggerValue, 'yield'),
+                      pct: fmtPct(item.resolvedLadder.nextBuyRow.positionPercent),
                     })
                   : t('plan_next_buy_hint', {
-                      val: fmtQuote(dyn.resolvedLadder.nextBuyRow.triggerValue, effectiveLadder?.kind),
-                      pct: fmtPct(dyn.resolvedLadder.nextBuyRow.positionPercent),
+                      val: fmtQuote(item.resolvedLadder.nextBuyRow.triggerValue, effectiveLadder?.kind),
+                      pct: fmtPct(item.resolvedLadder.nextBuyRow.positionPercent),
                     })
                 : '—'}
             </span>
             <span>
-              {dyn.resolvedLadder.nextSellRow
+              {item.resolvedLadder.nextSellRow
                 ? effectiveLadder?.kind === 'yield'
                   ? t('plan_next_yield_sell_hint', {
-                      val: fmtQuote(dyn.resolvedLadder.nextSellRow.triggerValue, 'yield'),
-                      pct: fmtPct(dyn.resolvedLadder.nextSellRow.positionPercent),
+                      val: fmtQuote(item.resolvedLadder.nextSellRow.triggerValue, 'yield'),
+                      pct: fmtPct(item.resolvedLadder.nextSellRow.positionPercent),
                     })
                   : t('plan_next_sell_hint', {
-                      val: fmtQuote(dyn.resolvedLadder.nextSellRow.triggerValue, effectiveLadder?.kind),
-                      pct: fmtPct(dyn.resolvedLadder.nextSellRow.positionPercent),
+                      val: fmtQuote(item.resolvedLadder.nextSellRow.triggerValue, effectiveLadder?.kind),
+                      pct: fmtPct(item.resolvedLadder.nextSellRow.positionPercent),
                     })
                 : '—'}
             </span>
@@ -1977,7 +1975,7 @@ const renderSubcatQuotaLabel = (item: PlanItemStatus, tg: PlanTargetStatus | und
 
         {/* Sub-category section: parent quota → notes → per-sub-category plans & ladders */}
         <div className="plan-subcats">
-          {isDividendMode && renderFundSleeve(item, item.targets.find(tg => tg.role === 'dividend_fund'))}
+          {isDividendMode && renderFundSleeve(item, fundTarget)}
           {isDividendMode && renderStockSleeve(item, item.targets.find(tg => tg.role === 'dividend_stock'))}
           {item.targets.filter(tg => !tg.role).map(tg => renderGenericTarget(item, tg))}
           <button type="button" className="plan-subcat-add" onClick={() => openAddTarget(item)}>
@@ -2000,7 +1998,7 @@ const renderSubcatQuotaLabel = (item: PlanItemStatus, tg: PlanTargetStatus | und
         )}
 
         {/* Stocks Mode: Individual Stock / Fund Cards */}
-        {dyn.mode === 'stocks' && item.stockCards && item.stockCards.length > 0 && (
+        {item.mode === 'stocks' && item.stockCards && item.stockCards.length > 0 && (
           <div>
             {item.stockCards.map(card => {
               const symKey = card.symbol?.trim().toUpperCase();
@@ -2042,10 +2040,10 @@ const renderSubcatQuotaLabel = (item: PlanItemStatus, tg: PlanTargetStatus | und
         )}
 
         {/* Ladder Mode: Expandable Full-Visibility Position Ladder Table with Inline Grid Edit */}
-        {dyn.mode === 'ladder' && effectiveLadder && effectiveLadder.rows.length > 0 && (() => {
+        {item.mode === 'ladder' && effectiveLadder && effectiveLadder.rows.length > 0 && (() => {
           const isExpanded = Boolean(expandedLadders[item.id]);
           const isEditingLadder = editingLadderId === item.id;
-          const displayRows = dyn.resolvedLadder?.sortedRows ?? effectiveLadder.rows;
+          const displayRows = item.resolvedLadder?.sortedRows ?? effectiveLadder.rows;
           return (
             <details className="plan-ladder-details" open={isExpanded}>
               <summary onClick={e => {
@@ -2122,7 +2120,7 @@ const renderSubcatQuotaLabel = (item: PlanItemStatus, tg: PlanTargetStatus | und
                       inlineLadderRows.map((draftRow, rIdx) => {
                         const pctNum = Number(draftRow.positionPercent);
                         const previewAmt = Number.isFinite(pctNum) && pctNum >= 0
-                          ? item.targetValue * (pctNum / 100)
+                          ? targetAmountFromPercent(item.targetValue, pctNum)
                           : undefined;
                         if (effectiveLadder.kind === 'price') {
                           return (
@@ -2224,10 +2222,10 @@ const renderSubcatQuotaLabel = (item: PlanItemStatus, tg: PlanTargetStatus | und
                       })
                     ) : (
                       displayRows.map((row, rIdx) => {
-                        const isCurrent = dyn.resolvedLadder?.activeIndex === rIdx;
-                        const isNextBuy = dyn.resolvedLadder?.nextBuyRow?.id === row.id;
-                        const isNextSell = dyn.resolvedLadder?.nextSellRow?.id === row.id;
-                        const rowAmt = item.targetValue * (row.positionPercent / 100);
+                        const isCurrent = item.resolvedLadder?.activeIndex === rIdx;
+                        const isNextBuy = item.resolvedLadder?.nextBuyRow?.id === row.id;
+                        const isNextSell = item.resolvedLadder?.nextSellRow?.id === row.id;
+                        const rowAmt = targetAmountFromPercent(item.targetValue, row.positionPercent);
                         const firstLabel = row.label || (
                           effectiveLadder.kind === 'yield'
                             ? `${row.triggerValue.toFixed(1)}%`
@@ -2382,26 +2380,32 @@ const renderSubcatQuotaLabel = (item: PlanItemStatus, tg: PlanTargetStatus | und
           </div>
 
           <div className="plan-metric-note">{t('plan_assigned', { percent: fmtPct(status.targetPercentSum) })}</div>
-          <div className="plan-metric-note plan-metric-col-right" style={{ color: 'var(--asset-color)' }}>
-            {t('plan_liquid_pool_included', { amount: masked(fmt(liquidPool)) })}
-          </div>
+          <div className="plan-metric-note plan-metric-col-right">{t('plan_liquid_pool_included')}</div>
         </div>
 
-        {/* Global Liquid Reserve Pool Check Bar */}
         <div className="plan-reserve-bar">
-          <div className="plan-reserve-info">
-            <div className="plan-reserve-main">
-              {t('plan_reserve_need_label')}: <strong>{masked(fmt(totalReserveNeeded))}</strong>
-            </div>
-            <div className="plan-reserve-sub">
-              {t('plan_liquid_pool_label', { amount: masked(fmt(liquidPool)) })}
-            </div>
+          <div className="plan-reserve-line">
+            <span>{t('plan_liquid_pool_label')}</span><strong>{masked(fmt(liquidPool))}</strong>
           </div>
-          <span className={`plan-pill ${reserveDelta >= 0 ? 'plan-pill-target' : 'plan-pill-buy'}`}>
-            {reserveDelta >= 0
-              ? t('plan_reserve_surplus', { amount: masked(fmt(Math.abs(reserveDelta))) })
-              : t('plan_reserve_shortfall', { amount: masked(fmt(Math.abs(reserveDelta))) })}
-          </span>
+          <div className="plan-reserve-line">
+            <span>{t('plan_reserve_need_label')}</span><strong>{masked(fmt(totalReserveNeeded))}</strong>
+          </div>
+          <div className="plan-reserve-line plan-reserve-result">
+            <span>{reserveDelta >= 0 ? t('plan_reserve_surplus') : t('plan_reserve_shortfall')}</span>
+            <strong style={{ color: reserveDelta >= 0 ? 'var(--asset-color)' : 'var(--warning)' }}>
+              {masked(fmt(Math.abs(reserveDelta)))}
+            </strong>
+          </div>
+          {status.items.some(it => it.quoteMissing) && <div className="plan-reserve-sub">{t('plan_reserve_pending')}</div>}
+          <details className="plan-reserve-detail">
+            <summary>{t('plan_reserve_how')}</summary>
+            <p>{t('plan_reserve_formula')}</p>
+            {status.items.filter(it => it.reserveNeededValue > 0 || it.quoteMissing).map(it => (
+              <div className="plan-reserve-line" key={it.id}>
+                <span>{it.name}</span><span>{it.quoteMissing ? t('plan_tier_pending') : masked(fmt(it.reserveNeededValue))}</span>
+              </div>
+            ))}
+          </details>
         </div>
 
         {/* Allocation distribution visual bars + compact assignment status */}
@@ -2485,6 +2489,12 @@ const renderSubcatQuotaLabel = (item: PlanItemStatus, tg: PlanTargetStatus | und
             </span>
           </div>
         )}
+      </section>
+
+      <section className="plan-monitors" aria-labelledby="plan-monitors-title">
+        <h2 id="plan-monitors-title">{t('home_monitor_group')}</h2>
+        <PriceMonitorPanel kind="security" />
+        <PriceMonitorPanel kind="gold" />
       </section>
 
       {/* Categories section title + Add button */}
@@ -2652,7 +2662,7 @@ const renderSubcatQuotaLabel = (item: PlanItemStatus, tg: PlanTargetStatus | und
                     onClick={() => {
                       if (mode === formInputMode) return;
                       setFormPercent(Number.isFinite(parsedFormPercent)
-                        ? String(mode === 'amount' ? Math.round(targetAmountFromPercent(status.base, parsedFormPercent) * 100) / 100 : parsedFormPercent)
+                        ? String(mode === 'amount' ? targetAmountFromPercent(status.base, parsedFormPercent) : parsedFormPercent)
                         : '');
                       setFormInputMode(mode);
                     }}

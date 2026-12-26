@@ -23,6 +23,10 @@ const {
   addHoldingTxn,
   computeHoldingPosition,
   deleteHolding,
+  deleteHoldingTxn,
+  importHoldingScreenshot,
+  updateHoldingBalanceSnapshot,
+  updateHoldingPositions,
   getAccountTxns,
   updateHoldingTxn,
 } = await import('../src/services/holdingService.ts');
@@ -394,4 +398,95 @@ test('P2-3: importData rejects malformed JSON backups without wiping existing da
   assert.equal((await db.accounts.get('acct-1'))?.cashBalance, -250.5);
   assert.equal(await importData(validJson), true);
   assert.equal((await getAccountTxns('acct-1')).length, 1);
+});
+
+test('deleting an earlier buy or quantity correction cannot orphan a sell, even during concurrent deletes', async () => {
+  const holdingId = await db.holdings.add({
+    id: 'ledger', accountId: 'acct-1', name: 'Equity', lastPrice: 10, sortOrder: 0, createdAt: 1,
+  });
+  const buy = { date: '2020-01-01', kind: 'buy' as const, shares: 100, price: 10 };
+  const first = await addHoldingTxn('acct-1', holdingId, buy);
+  const sale = await addHoldingTxn('acct-1', holdingId, { ...buy, date: '2020-01-02', kind: 'sell', shares: 80 });
+  const snapshot = await db.records.toArray();
+  await assert.rejects(deleteHoldingTxn(first), /SELL_EXCEEDS_AVAILABLE/);
+  assert.deepEqual(await db.records.toArray(), snapshot);
+  assert.ok(await db.holdingTxns.get(first));
+  const replacement = await addHoldingTxn('acct-1', holdingId, buy);
+  const attempts = await Promise.allSettled([deleteHoldingTxn(first), deleteHoldingTxn(replacement)]);
+  assert.equal(attempts.filter(attempt => attempt.status === 'rejected').length, 1);
+  const txns = await getAccountTxns('acct-1');
+  assert.equal(computeHoldingPosition(txns).shares, 20);
+  const remainingBuy = txns.find(tx => tx.kind === 'buy')!;
+  await db.holdingTxns.update(remainingBuy.id, { shares: 0, quantitySnapshot: 100, costPriceSnapshot: 10 });
+  await assert.rejects(deleteHoldingTxn(remainingBuy.id), /SELL_EXCEEDS_AVAILABLE/);
+  await deleteHoldingTxn(sale);
+  await deleteHoldingTxn(remainingBuy.id);
+  assert.equal(await db.holdingTxns.count(), 0);
+});
+
+test('legacy uncovered sales can still be removed individually to repair a ledger', async () => {
+  const holdingId = await db.holdings.add({
+    id: 'legacy', accountId: 'acct-1', name: 'Equity', lastPrice: 10, sortOrder: 0, createdAt: 1,
+  });
+  const sale = { accountId: 'acct-1', holdingId, date: '2020-01-02', kind: 'sell' as const, shares: 10, price: 10 };
+  await db.holdingTxns.bulkAdd([{ ...sale, id: 's1', createdAt: 1 }, { ...sale, id: 's2', createdAt: 2 }]);
+  await deleteHoldingTxn('s1');
+  await deleteHoldingTxn('s2');
+  await addHoldingTxn('acct-1', holdingId, { ...sale, kind: 'buy' });
+  assert.equal(await db.holdingTxns.count(), 1);
+});
+
+test('manual, quantity and screenshot inserts cannot generate timestamps rejected by JSON restore', async () => {
+  const holdingId = await db.holdings.add({
+    id: 'edge', accountId: 'acct-1', name: 'Equity', symbol: '600519', market: 'A股', lastPrice: 10, sortOrder: 0, createdAt: 1,
+  });
+  const trade = { date: '2020-01-01', kind: 'buy' as const, shares: 100, price: 10 };
+  await db.holdingTxns.add({ ...trade, id: 'edge-buy', accountId: 'acct-1', holdingId, createdAt: Number.MAX_SAFE_INTEGER - 2 });
+  await addHoldingTxn('acct-1', holdingId, trade);
+  assert.equal(await importData(await exportData()), true);
+  const before = await getAccountTxns('acct-1');
+  const next = { ...trade, date: '2020-01-02' };
+  await assert.rejects(addHoldingTxn('acct-1', holdingId, next), /HOLDING_TXN_TIMESTAMP_OVERFLOW/);
+  await assert.rejects(updateHoldingPositions('acct-1', [{ holdingId, shares: 80, price: 12 }], next.date), /HOLDING_TXN_TIMESTAMP_OVERFLOW/);
+  await assert.rejects(importHoldingScreenshot('acct-1', {
+    holdings: [], trades: [{ ...next, symbol: '600519' }],
+  }, next.date), /HOLDING_TXN_TIMESTAMP_OVERFLOW/);
+  assert.deepEqual(await getAccountTxns('acct-1'), before);
+  assert.equal(await importData(await exportData()), true);
+});
+
+test('removing or reducing a balance snapshot cannot overdraw a later withdrawal', async () => {
+  const holdingId = await db.holdings.add({
+    id: 'balance', accountId: 'acct-1', name: 'Deposit', mode: 'balance', lastPrice: 1, sortOrder: 0, createdAt: 1,
+  });
+  const anchor = await addHoldingTxn('acct-1', holdingId, {
+    date: '2020-01-01', kind: 'buy', shares: 0, price: 1, balanceSnapshot: 100,
+  });
+  const debit = await addHoldingTxn('acct-1', holdingId, { date: '2020-01-02', kind: 'sell', shares: 80, price: 1 });
+  await assert.rejects(deleteHoldingTxn(anchor), /BALANCE_DECREASE_EXCEEDS/);
+  await assert.rejects(updateHoldingBalanceSnapshot(anchor, 70, '2020-01-01'), /BALANCE_DECREASE_EXCEEDS/);
+  assert.equal((await db.holdingTxns.get(anchor))?.balanceSnapshot, 100);
+  await deleteHoldingTxn(debit);
+  await updateHoldingBalanceSnapshot(anchor, 70, '2020-01-01');
+  assert.equal((await db.holdingTxns.get(anchor))?.balanceSnapshot, 70);
+});
+
+test('a snapshot write error rolls back the fill, quote and any transaction removal', async () => {
+  const holdingId = await db.holdings.add({
+    id: 'atomic', accountId: 'acct-1', name: 'Equity', lastPrice: 10, sortOrder: 0, createdAt: 1,
+  });
+  const buy = { date: '2020-01-01', kind: 'buy' as const, shares: 100, price: 11 };
+  await db.holdingTxns.add({ ...buy, id: 'open', accountId: 'acct-1', holdingId, createdAt: 1 });
+  const failSnapshot = () => { throw new Error('snapshot unavailable'); };
+  db.records.hook('creating', failSnapshot);
+  try {
+    await assert.rejects(addHoldingTxn('acct-1', holdingId, buy), /snapshot unavailable/);
+    await assert.rejects(updateHoldingTxn('open', { ...buy, shares: 200 }), /snapshot unavailable/);
+    await assert.rejects(deleteHoldingTxn('open'), /snapshot unavailable/);
+  } finally {
+    db.records.hook('creating').unsubscribe(failSnapshot);
+  }
+  assert.equal((await db.holdings.get(holdingId))?.lastPrice, 10);
+  assert.equal(await db.holdingTxns.count(), 1);
+  assert.equal((await db.holdingTxns.get('open'))?.shares, 100);
 });

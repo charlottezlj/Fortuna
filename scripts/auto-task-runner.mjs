@@ -3,7 +3,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, writeFile
 import { join, resolve } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { appendDecisionLog, validateReviewVerdict } from './cross-review.mjs';
+import { appendDecisionLog, parseAcceptanceCriteria, validateReviewVerdict } from './cross-review.mjs';
 
 const DEFAULT_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 
@@ -103,6 +103,7 @@ export function parseTaskBrief(markdown) {
     base,
     allowedPaths,
     forbiddenPaths,
+    acceptanceCriteria: parseAcceptanceCriteria(markdown),
     acceptanceCommands,
     raw: markdown,
   };
@@ -322,6 +323,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
         base: brief.base,
         allowedPaths: brief.allowedPaths,
         forbiddenPaths: brief.forbiddenPaths,
+        acceptanceCriteria: brief.acceptanceCriteria,
         acceptanceCommands: brief.acceptanceCommands,
       },
       pipeline: {
@@ -432,7 +434,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       throw new Error(`Cross-model reviewer crashed (exit ${reviewRes.status}): ${reviewRes.stderr || reviewRes.stdout}`);
     }
 
-    finalVerdict = validateReviewVerdict(readFileSync(reviewOut, 'utf8'));
+    finalVerdict = validateReviewVerdict(readFileSync(reviewOut, 'utf8'), brief.acceptanceCriteria);
     if (finalVerdict.verdict === 'PASS') {
       process.stdout.write(
         `\n[PASS] Task "${brief.slug}" passed deterministic gate and cross-model review (${opts.reviewer}) on round ${round}.\n`

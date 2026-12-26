@@ -20,6 +20,7 @@
       "description": "Concise 1-3 sentence objective assessment grounded in inspected diff and command outputs."
     },
     "checked_criteria": {
+      "description": "For PASS provide a nonempty list covering each required criterion verbatim exactly once with supporting evidence.",
       "type": "array",
       "items": {
         "type": "object",

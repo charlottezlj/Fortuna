@@ -21,7 +21,9 @@ import {
   updateAndroidGradleText,
 } from './release-bump.mjs';
 import {
+  buildReviewPrompt,
   extractJsonObject,
+  parseAcceptanceCriteria,
   sanitizeTsvCell,
   validateReviewVerdict,
 } from './cross-review.mjs';
@@ -338,13 +340,17 @@ test('cross-review helpers sanitize TSV cells and reject inconsistent PASS verdi
   assert.equal(sanitizeTsvCell('normal text'), 'normal text');
 
   const parsed = extractJsonObject('```json\n{"verdict":"PASS","summary":"ok","checked_criteria":[],"findings":[]}\n```');
-  assert.equal(validateReviewVerdict(parsed).verdict, 'PASS');
+  assert.throws(() => validateReviewVerdict(parsed), /empty checked_criteria/);
+  const checked = [{ criterion: 'Check fees', status: 'PASS', evidence: 'fee test passed' }];
+  const valid = { ...parsed, checked_criteria: checked };
+  assert.equal(validateReviewVerdict(valid).verdict, 'PASS');
+  assert.equal(validateReviewVerdict({ ...parsed, verdict: 'FAIL' }).verdict, 'FAIL');
 
   // Verify agy ({ status, response }) and droid ({ type, result }) CLI wrapper envelopes unwrap cleanly.
   assert.equal(
     validateReviewVerdict({
       status: 'SUCCESS',
-      response: '{"verdict":"PASS","summary":"agy ok","checked_criteria":[],"findings":[]}',
+      response: JSON.stringify({ ...valid, summary: 'agy ok' }),
     }).summary,
     'agy ok',
   );
@@ -352,7 +358,7 @@ test('cross-review helpers sanitize TSV cells and reject inconsistent PASS verdi
     validateReviewVerdict({
       type: 'result',
       is_error: false,
-      result: '```json\n{"verdict":"PASS","summary":"droid ok","checked_criteria":[],"findings":[]}\n```',
+      result: ['```json', JSON.stringify({ ...valid, summary: 'droid ok' }), '```'].join('\n'),
     }).summary,
     'droid ok',
   );
@@ -409,6 +415,41 @@ test('cross-review helpers sanitize TSV cells and reject inconsistent PASS verdi
     }),
     /Invalid finding entry/,
   );
+});
+
+test('PASS requires exact coverage of the task brief even through CLI wrappers', () => {
+  const rubricText = [
+    '# Task: Backup',
+    '- Slug: backup',
+    '- Allowed Paths: src/db.ts',
+    '## Acceptance Criteria',
+    '1. Preserve fees.',
+    '### Invalid data',
+    '- [ ] Reject malformed backups.',
+    '## Acceptance Commands',
+    '- npm test',
+  ].join('\r\n');
+  const expected = ['Preserve fees.', 'Reject malformed backups.'];
+  assert.deepEqual(parseTaskBrief(rubricText).acceptanceCriteria, expected);
+  assert.deepEqual(parseAcceptanceCriteria('## 验收标准\n- 甲\n* 乙'), ['甲', '乙']);
+  assert.deepEqual(parseAcceptanceCriteria('1. A\n2. B'), ['A', 'B']);
+  assert.throws(() => parseAcceptanceCriteria('## Acceptance Criteria\n## Goal'), /empty/i);
+  assert.throws(() => parseAcceptanceCriteria('## Acceptance Criteria\n- A\n- A'), /duplicate/i);
+  const prompt = buildReviewPrompt({ scopeLabel: 'fixture', rubricText, schemaText: '{}' });
+  assert.ok(prompt.includes(JSON.stringify(expected)));
+
+  const checked = expected.map(criterion => ({ criterion, status: 'PASS', evidence: 'backup test passed' }));
+  const valid = { verdict: 'PASS', summary: 'Checked backup', checked_criteria: checked, findings: [] };
+  assert.equal(validateReviewVerdict(valid, expected).verdict, 'PASS');
+  for (const subset of [
+    [checked[0]],
+    [checked[0], checked[0]],
+    [checked[0], { ...checked[1], criterion: 'Different' }],
+    [...checked, checked[0]],
+  ]) {
+    const partial = { ...valid, checked_criteria: subset };
+    assert.throws(() => validateReviewVerdict({ response: JSON.stringify(partial) }, expected), /coverage/);
+  }
 });
 
 test('auto-task-runner parses Task Brief, enforces mandatory gates, max rounds, and worktree scope', () => {

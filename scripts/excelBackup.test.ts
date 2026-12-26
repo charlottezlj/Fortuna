@@ -397,3 +397,36 @@ for (const format of ['Excel', 'JSON']) test(`${format} export takes one consist
   assert.equal(await db.accounts.count(), 1);
   assert.equal(await db.records.count(), 1);
 });
+
+test('a missing versioned worksheet aborts before replacement, even when that sheet can be empty', async () => {
+  await db.holdings.add({ id: 'demo', accountId: account.id, name: 'Demo', lastPrice: 3, sortOrder: 0, createdAt: 1 });
+  await db.holdingTxns.add({ id: 'trade', accountId: account.id, holdingId: 'demo', date: record.date, kind: 'buy', shares: 5, price: 3, createdAt: 1 });
+  const backup = await exportToExcel();
+  const original = await ledgerSnapshot();
+  for (const missing of ['BackupInfo', 'HoldingTxns', 'Holdings', 'PriceMonitors', 'DividendStocks', 'Settings', 'Products', 'Plan', 'PlanTargets', 'ExchangeRates']) {
+    const book = XLSX.read(backup, { type: 'base64' });
+    book.SheetNames = book.SheetNames.filter(name => name !== missing);
+    delete book.Sheets[missing];
+    const errors: ExcelBackupFailure[] = [];
+    assert.equal(await importFromExcel(XLSX.write(book, { type: 'array', bookType: 'xlsx' }), error => errors.push(error)), false, missing);
+    assert.equal(errors[0]?.sheet, missing);
+    assert.deepEqual(await ledgerSnapshot(), original);
+  }
+  const book = XLSX.read(backup, { type: 'base64' });
+  book.Sheets.HoldingTxns = XLSX.utils.json_to_sheet([{ ...original.holdingTxns[0], createdAt: Number.MAX_SAFE_INTEGER }]);
+  assert.equal(await importFromExcel(XLSX.write(book, { type: 'array', bookType: 'xlsx' })), false);
+  assert.deepEqual(await ledgerSnapshot(), original);
+});
+
+test('malformed or unsupported metadata cannot downgrade an empty workbook to a legacy restore', async () => {
+  const original = await ledgerSnapshot();
+  for (const version of [true, false, 1, '1', '2', 2.5, 0, undefined]) {
+    const book = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet([{ format: 'Fortuna Excel Backup', version }]), 'BackupInfo');
+    for (const name of ['Accounts', 'Records']) XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet([]), name);
+    const errors: ExcelBackupFailure[] = [];
+    assert.equal(await importFromExcel(XLSX.write(book, { type: 'array', bookType: 'xlsx' }), error => errors.push(error)), false);
+    assert.equal(errors[0]?.sheet, 'BackupInfo');
+    assert.deepEqual(await ledgerSnapshot(), original);
+  }
+});

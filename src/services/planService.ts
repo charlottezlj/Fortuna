@@ -10,6 +10,8 @@ import { getHoldingContractMultiplier } from '../lib/usOption';
 import { requestPortableSnapshot } from './portableSnapshotEvents';
 import {
   computePlanDynamicMetrics,
+  type PlanDynamicMetrics,
+  majorToMinor,
   getTargetRefKeys,
   getResourceAllocation,
   minorToMajor,
@@ -17,6 +19,7 @@ import {
   sumLinkedProductValues,
   sumTargetPercents,
   targetAmountFromPercent,
+  sumPlanAmounts,
   targetPercentFromAmount,
 } from '../lib/allocationPlan';
 import { fetchDividendMarketQuotes } from './dividendQuoteService';
@@ -212,19 +215,21 @@ export interface PlanTargetStatus extends PlanTarget {
   linkedProducts: TargetCandidate[];
 }
 
-export interface PlanItemStatus extends PlanItem {
+export interface PlanItemStatus extends PlanItem, PlanDynamicMetrics {
   currentValue: number;     // primary currency
   currentPercent: number;   // share of current total assets
   targetValue: number;      // targetPercent × base (full-position strategic quota)
   gapValue: number;         // targetValue − currentValue (+ = buy more, − = trim)
   gapPercent: number;       // targetPercent − currentPercent
   dynamicTargetPercent?: number; // 0–100 position ratio at current quote/ladder tier
-  dynamicTargetValue?: number;   // targetValue × dynamicTargetPercent / 100
-  reserveNeededValue?: number;   // targetValue − dynamicTargetValue
-  dynamicGapValue?: number;      // dynamicTargetValue − currentValue
   targets: PlanTargetStatus[];
   targetPercentSum: number; // portfolio percentage assigned to second-level subcategories
   candidates: TargetCandidate[];  // third-level products linkable to those subcategories
+}
+
+/** Keep the strategic gap for reports, but wait for a tier before prompting a trade. */
+export function getGenericTargetActionGap(item: PlanItemStatus, target: PlanTargetStatus): number | null {
+  return item.quoteMissing ? null : target.gapValue;
 }
 
 export interface AllocationWarning {
@@ -535,7 +540,7 @@ export async function getPlanStatus(): Promise<PlanStatus> {
     }
   }
 
-  const totalAssets = acctData.totalAssets;
+  const totalAssets = sumPlanAmounts(assetAccounts.filter(account => !account.archivedAt).map(account => account.convertedAmount));
   const targetTotal = settings.planTargetTotal && settings.planTargetTotal > 0 ? settings.planTargetTotal : undefined;
   const base = targetTotal ?? totalAssets;
   const candidateForRefKey = (refKey: string, assigned?: AssignedResource): TargetCandidate | undefined => {
@@ -693,10 +698,13 @@ export async function getPlanStatus(): Promise<PlanStatus> {
       .sort((left, right) => right.primaryValue - left.primaryValue);
     const currentValue = itemValues[index];
     const currentPercent = totalAssets > 0 ? currentValue / totalAssets * 100 : 0;
-    const targetValue = item.targetPercent / 100 * base;
+    const targetValue = targetAmountFromPercent(base, item.targetPercent);
     const fallbackSym = item.ladderConfig?.symbol?.trim().toUpperCase();
+    // A holding price cannot stand in for a missing dividend yield.
+    const yieldLadder = item.ladderConfig?.kind === 'yield'
+      || (item.planMode === 'dividend' && !item.ladderConfig?.rows.length);
     const fallbackQuote = item.ladderConfig?.currentQuote
-      ?? (fallbackSym ? holdingValuesBySymbol[fallbackSym]?.lastPrice : undefined);
+      ?? (!yieldLadder && fallbackSym ? holdingValuesBySymbol[fallbackSym]?.lastPrice : undefined);
     const dynamicMetrics = computePlanDynamicMetrics(
       {
         targetValue,
@@ -705,7 +713,10 @@ export async function getPlanStatus(): Promise<PlanStatus> {
         ladderConfig: item.ladderConfig,
         stockCards: item.stockCards,
       },
-      { overrideQuote: fallbackQuote && fallbackQuote > 0 ? fallbackQuote : undefined },
+      {
+        overrideQuote: fallbackQuote && fallbackQuote > 0 ? fallbackQuote : undefined,
+        dividendFundMinor: majorToMinor(targets.find(target => target.role === 'dividend_fund')?.targetAmount ?? 0),
+      },
     );
     return {
       ...item,
@@ -715,9 +726,7 @@ export async function getPlanStatus(): Promise<PlanStatus> {
       gapValue: targetValue - currentValue,
       gapPercent: item.targetPercent - currentPercent,
       dynamicTargetPercent: dynamicMetrics.activePositionPercent ?? undefined,
-      dynamicTargetValue: dynamicMetrics.dynamicTargetValue,
-      reserveNeededValue: dynamicMetrics.reserveNeededValue,
-      dynamicGapValue: dynamicMetrics.dynamicGapValue,
+      ...dynamicMetrics,
       targets,
       targetPercentSum: sumTargetPercents(targets),
       candidates,
@@ -757,17 +766,15 @@ export async function getPlanStatus(): Promise<PlanStatus> {
     .sort((left, right) => right.value - left.value);
 
   const LIQUID_RESERVE_CATEGORIES = new Set(['现金', '银行存款', '理财产品']);
-  let liquidReservePoolValue = 0;
+  const liquidAmounts: number[] = [];
   for (const resource of resources.values()) {
     const cat = accountCategory.get(resource.accountId) ?? '';
     if (resource.kind === 'cash' || LIQUID_RESERVE_CATEGORIES.has(cat)) {
-      liquidReservePoolValue += resource.primaryValue;
+      liquidAmounts.push(resource.primaryValue);
     }
   }
-  liquidReservePoolValue = Math.round(liquidReservePoolValue * 100) / 100;
-  const totalReserveNeededValue = Math.round(
-    statuses.reduce((sum, item) => sum + (item.reserveNeededValue ?? 0), 0) * 100,
-  ) / 100;
+  const liquidReservePoolValue = sumPlanAmounts(liquidAmounts);
+  const totalReserveNeededValue = sumPlanAmounts(statuses.map(item => item.reserveNeededValue));
 
   return {
     items: statuses,

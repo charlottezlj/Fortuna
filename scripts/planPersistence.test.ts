@@ -28,7 +28,7 @@ registerHooks({
 });
 
 const { db, initializeSettings, updateSettings, exportToExcel, importFromExcel } = await import('../src/db.ts');
-const { createPlanItem, createInitialPlanItems, updatePlanItem, getPlanStatus, createPlanTarget, updatePlanTarget, setPlanTargetTotal } = await import('../src/services/planService.ts');
+const { createPlanItem, createInitialPlanItems, updatePlanItem, getPlanStatus, getGenericTargetActionGap, createPlanTarget, updatePlanTarget, setPlanTargetTotal } = await import('../src/services/planService.ts');
 
 beforeEach(async () => {
   await db.transaction('rw', db.tables, async () => {
@@ -761,3 +761,102 @@ test('dividend subcategory roles and read-only board survive JSON and Excel roun
     assert.equal(rDiv.targets.find(t => t.id === stockTargetId)?.role, 'dividend_stock');
   }
 });
+
+test('dividend fund allocation counts once before applying the tier to the remaining quota', async () => {
+  await setPlanTargetTotal(1_000_000);
+  const rows = [{ id: 'high', triggerValue: 5, positionPercent: 100 }, { id: 'mid', triggerValue: 4, positionPercent: 50 }, { id: 'low', triggerValue: 3, positionPercent: 0 }];
+  const planItemId = await createPlanItem({ name: 'Dividend', categories: [], targetPercent: 20, planMode: 'dividend',
+    ladderConfig: { kind: 'yield', currentQuote: 3, rows } });
+  await createPlanTarget({ planItemId, label: '红利基金', targetPercent: 12, refKeys: [] });
+  await createPlanTarget({ planItemId, role: 'dividend_stock', label: 'Equities', targetPercent: 8, refKeys: [] });
+  for (const [currentQuote, expected, ratio] of [[3, 120000, 60], [4, 160000, 80], [5, 200000, 100]]) {
+    await updatePlanItem(planItemId, { ladderConfig: { kind: 'yield', currentQuote, rows } });
+    const result = await getPlanStatus();
+    const item = result.items[0];
+    assert.equal(item.dynamicTargetValue, expected);
+    assert.equal(item.dynamicTargetPercent, ratio);
+    assert.equal(item.dynamicGapValue, expected);
+    assert.equal(item.reserveNeededValue, 200000 - expected);
+    assert.equal(result.totalReserveNeededValue, 200000 - expected);
+  }
+});
+
+for (const [base, percent, fund, tier, quota, budget, target, reserve, cash] of [
+  [1001, 12.5, 5, 50, 125.13, 50.05, 87.59, 37.54, 37.53],
+  [1001, 10.5, 5, 50, 105.11, 50.05, 77.58, 27.53, 27.52],
+  [1000, 10.5, 5, 10.7, 105, 50, 55.89, 49.11, 49.11],
+  [1001, 20, 10.5, 0, 200.20, 105.11, 105.11, 95.09, 95.09],
+]) {
+  test(`dividend quotas, budgets and tiers reconcile at half cents (${base} × ${percent}%, tier ${tier}%)`, async () => {
+    const { createAccount, addRecord } = await import('../src/services/assetService.ts');
+    const account = await createAccount({ name: 'Cash', category: '现金', type: 'asset', currency: 'CNY' });
+    await addRecord(account, '2026-01-01', cash);
+    await setPlanTargetTotal(base);
+    const planItemId = await createPlanItem({ name: 'Dividend', categories: [], targetPercent: percent, planMode: 'dividend',
+      ladderConfig: { kind: 'yield', currentQuote: 4, rows: [{ id: 'mid', triggerValue: 4, positionPercent: tier }] } });
+    await createPlanTarget({ planItemId, role: 'dividend_fund', label: 'Fund', targetPercent: fund, refKeys: [] });
+    const status = await getPlanStatus();
+    const item = status.items[0];
+    assert.equal(item.dynamicTargetValue, target);
+    assert.equal(item.dynamicGapValue, target);
+    assert.equal(status.totalReserveNeededValue, reserve);
+    assert.equal(status.liquidReservePoolValue, cash);
+    assert.equal(item.targetValue, quota);
+    assert.equal(item.targets[0].targetAmount, budget);
+  });
+}
+
+test('unpriced ladders keep generic target budgets without actionable gaps', async () => {
+  await setPlanTargetTotal(1001);
+  const planItemId = await createPlanItem({ name: 'Ladder', categories: [], targetPercent: 20, planMode: 'ladder',
+    ladderConfig: { kind: 'price', rows: [{ id: 'mid', triggerValue: 4, positionPercent: 50 }] } });
+  await createPlanTarget({ planItemId, label: 'Generic', targetPercent: 10, refKeys: [] });
+  const item = (await getPlanStatus()).items[0];
+  assert.equal(item.quoteMissing, true);
+  assert.equal(item.targets[0].targetAmount, 100.1);
+  const target = item.targets[0];
+  assert.equal(getGenericTargetActionGap(item, target), null);
+  assert.equal(getGenericTargetActionGap(item, { ...target, gapValue: -50 }), null);
+  assert.equal(getGenericTargetActionGap({ ...item, quoteMissing: false }, target), 100.1);
+});
+
+test('live assets and equivalent fixed budgets agree at half-cent dividend boundaries', async () => {
+  const { createAccount, addRecord } = await import('../src/services/assetService.ts');
+  for (const [category, amount] of [['现金', 100.04], ['其他', 900.41]] as const) {
+    const account = await createAccount({ name: category, category, type: 'asset', currency: 'CNY' });
+    await addRecord(account, '2026-01-01', amount);
+  }
+  const planItemId = await createPlanItem({ name: 'Dividend', categories: [], targetPercent: 20, planMode: 'dividend',
+    ladderConfig: { kind: 'yield', currentQuote: 3, rows: [{ id: 'low', triggerValue: 3, positionPercent: 0 }] } });
+  await createPlanTarget({ planItemId, role: 'dividend_fund', label: 'Fund', targetPercent: 10, refKeys: [] });
+  const live = await getPlanStatus();
+  await setPlanTargetTotal(1000.45);
+  const fixed = await getPlanStatus();
+  assert.equal(live.base, fixed.base);
+  for (const status of [live, fixed]) {
+    assert.equal(status.items[0].dynamicTargetValue, 100.05);
+    assert.equal(status.totalReserveNeededValue, 100.04);
+    assert.equal(status.liquidReservePoolValue, status.totalReserveNeededValue);
+  }
+});
+
+for (const planMode of ['ladder', 'dividend'] as const) {
+  test(`${planMode} never substitutes a holding price for an absent yield`, async () => {
+    await seedLinkedStocks();
+    await setPlanTargetTotal(5000);
+    const ladderConfig = { kind: 'yield' as const, symbol: '600519',
+      rows: [{ id: 'high', triggerValue: 5, positionPercent: 100 }, { id: 'low', triggerValue: 3, positionPercent: 0 }] };
+    const planItemId = await createPlanItem({ name: 'Yield', planMode, categories: [], targetPercent: 100, ladderConfig });
+    await createPlanTarget({ planItemId, label: 'Generic', targetPercent: 50, refKeys: [] });
+    const item = (await getPlanStatus()).items[0];
+    assert.equal(item.quoteMissing, true);
+    assert.equal(item.resolvedLadder, null);
+    assert.equal(getGenericTargetActionGap(item, item.targets[0]), null);
+    await updatePlanItem(planItemId, { ladderConfig: { ...ladderConfig, currentQuote: 3 } });
+    assert.equal((await getPlanStatus()).items[0].resolvedLadder?.quote, 3);
+    if (planMode === 'ladder') {
+      await updatePlanItem(planItemId, { ladderConfig: { ...ladderConfig, kind: 'price' } });
+      assert.equal((await getPlanStatus()).items[0].resolvedLadder?.quote, 10);
+    }
+  });
+}

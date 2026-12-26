@@ -9,6 +9,7 @@ import {
   computeBalanceHoldingPosition,
   computeHoldingPnl,
   computeHoldingPosition,
+  deriveBalanceHoldingTimeline,
   isManualTxnFee,
   resolveHoldingFeeTerms,
   type HoldingDayTradeMatch,
@@ -21,6 +22,7 @@ import { requestPortableSnapshot } from './portableSnapshotEvents';
 import { getHoldingContractMultiplier } from '../lib/usOption';
 import { formatLocalDate, formatLocalTime, normalizeLocalTime, parseLocalDateTimeMs } from '../lib/localDate';
 import { normalizeHoldingIdentity } from '../lib/holdingImportIdentity';
+import { requireHoldingTxnTime } from '../lib/holdingTxnTime';
 import { calculatePortfolioCash } from '../lib/portfolioCash';
 
 export {
@@ -171,24 +173,28 @@ function sanitizeHoldingTxnInput(input: HoldingTxnInput, preserveExplicitUndefin
 }
 
 /**
- * Validate the complete chronological transaction timeline for a unit holding.
+ * Validate the chronological transaction timeline after an insert, edit or removal.
  * Uses the exact same comparator as analyzeHoldingPosition so accounting and validation always agree,
  * rejects balanceSnapshot on unit holdings, and blocks any sell underflow across the full timeline.
  */
 async function assertHoldingTimelineValid(
   holding: Holding,
   account: { category: string } | undefined,
-  proposedTxn: HoldingTxn,
+  proposedTxn: HoldingTxn | undefined,
   excludeTxnId?: string,
   preloadedTxns?: HoldingTxn[],
 ): Promise<void> {
-  if (getHoldingMode(account?.category ?? '', holding) === 'balance') return;
-  if (proposedTxn.balanceSnapshot != null) {
-    throw new Error('BALANCE_SNAPSHOT_UNSUPPORTED_FOR_UNIT_HOLDING');
-  }
   const source = preloadedTxns ?? await db.holdingTxns.where('holdingId').equals(holding.id).toArray();
   const existing = excludeTxnId ? source.filter(tx => tx.id !== excludeTxnId) : source;
-  const timeline = [...existing, proposedTxn].sort(compareHoldingTxnsChronologically);
+  const timeline = proposedTxn ? [...existing, proposedTxn] : existing;
+  if (getHoldingMode(account?.category ?? '', holding) === 'balance') {
+    if (deriveBalanceHoldingTimeline(timeline).some(entry => entry.underflow)) {
+      throw new Error('BALANCE_DECREASE_EXCEEDS');
+    }
+    return;
+  }
+  if (proposedTxn?.balanceSnapshot != null) throw new Error('BALANCE_SNAPSHOT_UNSUPPORTED_FOR_UNIT_HOLDING');
+  timeline.sort(compareHoldingTxnsChronologically);
   let available = 0;
   for (const tx of timeline) {
     if (tx.quantitySnapshot != null) {
@@ -205,7 +211,7 @@ async function assertHoldingTimelineValid(
 export async function addHoldingTxn(accountId: string, holdingId: string, input: HoldingTxnInput): Promise<string> {
   const id = uuidv4();
   const sanitized = sanitizeHoldingTxnInput(input, false);
-  await db.transaction('rw', [db.settings, db.accounts, db.holdings, db.holdingTxns], async () => {
+  await db.transaction('rw', [db.settings, db.accounts, db.holdings, db.holdingTxns, db.records], async () => {
     const [holding, account, existingTxns] = await Promise.all([
       db.holdings.get(holdingId),
       db.accounts.get(accountId),
@@ -215,13 +221,8 @@ export async function addHoldingTxn(accountId: string, holdingId: string, input:
     if (!account || holding.accountId !== accountId) throw new Error('HOLDING_ACCOUNT_MISMATCH');
     const storedFee = await resolveStoredTxnFee(holdingId, sanitized);
     const maxExistingCreatedAt = existingTxns.reduce((max, tx) => Math.max(max, tx.createdAt), 0);
-    if (!Number.isSafeInteger(maxExistingCreatedAt) || maxExistingCreatedAt >= Number.MAX_SAFE_INTEGER) {
-      throw new Error('HOLDING_TXN_TIMESTAMP_OVERFLOW');
-    }
-    const createdAt = Math.max(Date.now(), maxExistingCreatedAt + 1);
-    if (!Number.isSafeInteger(createdAt) || createdAt <= maxExistingCreatedAt) {
-      throw new Error('HOLDING_TXN_TIMESTAMP_OVERFLOW');
-    }
+    requireHoldingTxnTime(maxExistingCreatedAt);
+    const createdAt = requireHoldingTxnTime(Math.max(Date.now(), maxExistingCreatedAt + 1));
     const createdTxn: HoldingTxn = {
       ...sanitized,
       ...storedFee,
@@ -233,16 +234,18 @@ export async function addHoldingTxn(accountId: string, holdingId: string, input:
     await assertHoldingTimelineValid(holding, account, createdTxn, undefined, existingTxns);
     await db.holdingTxns.add(createdTxn);
     await touchPriceFromTxn(holdingId, sanitized);
+    await syncPortfolioSnapshot(accountId, false);
   });
-  await syncPortfolioSnapshot(accountId);
+  requestPortableSnapshot('portfolio-changed');
   return id;
 }
 
 export async function updateHoldingTxn(txnId: string, input: HoldingTxnInput): Promise<void> {
   const sanitized = sanitizeHoldingTxnInput(input, true);
-  const updatedAccountId = await db.transaction('rw', [db.settings, db.accounts, db.holdings, db.holdingTxns], async () => {
+  await db.transaction('rw', [db.settings, db.accounts, db.holdings, db.holdingTxns, db.records], async () => {
     const txn = await db.holdingTxns.get(txnId);
-    if (!txn) return null;
+    if (!txn) throw new Error('HOLDING_TXN_NOT_FOUND');
+    requireHoldingTxnTime(txn.createdAt);
     const [holding, account] = await Promise.all([db.holdings.get(txn.holdingId), db.accounts.get(txn.accountId)]);
     if (!holding) throw new Error('HOLDING_NOT_FOUND');
     if (!account || holding.accountId !== txn.accountId) throw new Error('HOLDING_ACCOUNT_MISMATCH');
@@ -259,9 +262,9 @@ export async function updateHoldingTxn(txnId: string, input: HoldingTxnInput): P
     await assertHoldingTimelineValid(holding, account, nextTxn, txnId);
     await db.holdingTxns.update(txnId, { ...sanitized, ...storedFee });
     await touchPriceFromTxn(txn.holdingId, sanitized);
-    return txn.accountId;
+    await syncPortfolioSnapshot(txn.accountId, false);
   });
-  if (updatedAccountId) await syncPortfolioSnapshot(updatedAccountId);
+  requestPortableSnapshot('portfolio-changed');
 }
 
 /**
@@ -302,9 +305,22 @@ export async function recalculateAutoTxnFees(scope: { holdingId?: string } = {})
 }
 
 export async function deleteHoldingTxn(txnId: string): Promise<void> {
-  const txn = await db.holdingTxns.get(txnId);
-  await db.holdingTxns.delete(txnId);
-  if (txn) await syncPortfolioSnapshot(txn.accountId);
+  const deleted = await db.transaction('rw', [db.accounts, db.holdings, db.holdingTxns, db.records, db.settings], async () => {
+    const txn = await db.holdingTxns.get(txnId);
+    if (!txn) return false;
+    const [holding, account] = await Promise.all([db.holdings.get(txn.holdingId), db.accounts.get(txn.accountId)]);
+    if (!holding) throw new Error('HOLDING_NOT_FOUND');
+    if (!account || holding.accountId !== txn.accountId) throw new Error('HOLDING_ACCOUNT_MISMATCH');
+    // Removing a plain sell can only increase availability. Keep that repair path
+    // open for legacy ledgers with several uncovered sales.
+    if (txn.kind !== 'sell' || txn.quantitySnapshot != null || txn.balanceSnapshot != null) {
+      await assertHoldingTimelineValid(holding, account, undefined, txnId);
+    }
+    await db.holdingTxns.delete(txnId);
+    await syncPortfolioSnapshot(txn.accountId, false);
+    return true;
+  });
+  if (deleted) requestPortableSnapshot('portfolio-changed');
 }
 
 /** A transaction is the freshest price only when it is strictly newer than the quote date,
@@ -505,7 +521,7 @@ async function applyPositionUpdate(
       quantitySnapshot: update.shares,
       costPriceSnapshot: costPrice,
       ...(update.price > 0 ? { marketPriceSnapshot: update.price } : {}),
-      createdAt: Math.max(Date.now(), ...txns.map(txn => txn.createdAt)) + 1,
+      createdAt: requireHoldingTxnTime(Math.max(Date.now(), ...txns.map(txn => txn.createdAt)) + 1),
     });
   }
   const priceChanged = holding.lastPrice !== update.price || holding.priceDate !== date;
@@ -893,6 +909,7 @@ export async function importHoldingScreenshot(accountId: string, input: HoldingS
       }
 
       const combined = [...item.effectiveTxns, ...item.added];
+      for (const txn of combined) requireHoldingTxnTime(txn.createdAt);
       if (item.added.length) validateTradeTimeline(combined);
       if (item.snapshot) requireCurrentPositionDate(item.holding, combined, date);
     }
@@ -965,9 +982,7 @@ export async function updateHoldingBalanceSnapshot(
   date: string,
   note?: string,
 ): Promise<void> {
-  const txn = await db.holdingTxns.get(txnId);
-  if (!txn) return;
-  await db.holdingTxns.update(txnId, {
+  await updateHoldingTxn(txnId, {
     date,
     kind: 'buy',
     shares: 0,
@@ -975,7 +990,6 @@ export async function updateHoldingBalanceSnapshot(
     balanceSnapshot: Math.round(Math.max(0, targetBalance) * 100) / 100,
     note,
   });
-  await syncPortfolioSnapshot(txn.accountId);
 }
 
 export async function updateBalances(accountId: string, balances: Record<string, number>, date: string): Promise<void> {

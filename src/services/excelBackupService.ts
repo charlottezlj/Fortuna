@@ -1,4 +1,5 @@
 import i18n from '../i18n';
+import { isValidHoldingTxnTime } from '../lib/holdingTxnTime';
 import {
   CURRENT_ONBOARDING_VERSION,
   LEGACY_SNAPSHOT_FOCUS_KEY,
@@ -240,13 +241,29 @@ export async function importFromExcelImpl(
       ? XLSX.utils.sheet_to_json<{ data: string }>(wb.Sheets.PriceMonitors).map(row => JSON.parse(row.data)) : [];
     if (!priceMonitors.every(isPriceMonitor) || new Set(priceMonitors.map(plan => plan.id)).size !== priceMonitors.length) return fail('invalid_data', sheet);
     sheet = 'BackupInfo';
-    const metadata = wsMetadata
-      ? XLSX.utils.sheet_to_json<Record<string, unknown>>(wsMetadata)[0]
-      : undefined;
+    const metadataRows = wsMetadata ? XLSX.utils.sheet_to_json<Record<string, unknown>>(wsMetadata) : [];
+    const metadata = metadataRows[0];
     const recognizedBackup = metadata?.format === 'Fortuna Excel Backup';
-    const backupVersion = Number(metadata?.version) || 0;
+    const backupVersion = typeof metadata?.version === 'number' ? metadata.version : 0;
     if (recognizedBackup && backupVersion > 6) return fail('unsupported_version');
-    const needsLegacyMetalMigration = !recognizedBackup || backupVersion < 2;
+    // Legacy ledgers predate settings, rates and dividend sheets.
+    if (!wsMetadata && (wsSettings || wsExchangeRates || wb.Sheets.DividendStocks || wb.Sheets.PriceMonitors)) {
+      return fail('invalid_data', 'BackupInfo');
+    }
+    if (wsMetadata && (metadataRows.length !== 1 || !recognizedBackup || !Number.isSafeInteger(backupVersion) || backupVersion < 2)) {
+      return fail('invalid_data', 'BackupInfo');
+    }
+    // Empty sheets are valid. Missing sheets must never become empty replacement tables.
+    const requiredSheets = backupVersion >= 2
+      ? ['Settings', 'ExchangeRates', 'Products', 'Plan', 'PlanTargets', 'Holdings', 'HoldingTxns']
+      : [];
+    if (backupVersion >= 4) requiredSheets.push('DividendStocks');
+    if (backupVersion >= 6) requiredSheets.push('PriceMonitors');
+    if (wsHoldings && !wsHoldingTxns) return fail('invalid_data', 'HoldingTxns');
+    for (const name of requiredSheets) {
+      if (!wb.Sheets[name]) return fail('invalid_data', name);
+    }
+    const needsLegacyMetalMigration = !recognizedBackup;
 
     const parseBoolean = (value: unknown, fallback: boolean): boolean => {
       if (value === undefined || value === null || value === '') return fallback;
@@ -562,6 +579,7 @@ export async function importFromExcelImpl(
         if (value === undefined && ['quantitySnapshot', 'costPriceSnapshot', 'marketPriceSnapshot', 'balanceSnapshot', 'fee'].includes(field)) continue;
         if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return failTransaction(field, 'invalid_number');
       }
+      if (!isValidHoldingTxnTime(transaction.createdAt)) return failTransaction('createdAt', 'invalid_number');
       if (transaction.feeSource !== undefined && transaction.feeSource !== 'auto' && transaction.feeSource !== 'manual') return failTransaction('feeSource', 'invalid_kind');
       if (transaction.executionTime !== undefined && !normalizeLocalTime(transaction.executionTime)) return failTransaction('executionTime', 'invalid_date');
       if (transaction.costPriceSnapshot !== undefined && transaction.quantitySnapshot === undefined) return failTransaction('costPriceSnapshot', 'requires_quantity_snapshot');
