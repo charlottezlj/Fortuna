@@ -43,7 +43,7 @@ flowchart LR
 1. **Worktree Isolation**: Never run autonomous executors directly on `main`. Always run inside `.worktrees/<slug>` (or an Orca child worktree).
 2. **File Allowlist Enforcement**: Every Task Brief declares allowed file globs and forbidden paths. Any out-of-scope diff fails before review.
 3. **Deterministic Gate Before LLM Review**: Never waste review tokens on code that fails `npm test`, `npm run lint`, `npm run build`, or `npm run check:engineering`.
-4. **Structured Review Verdict**: Reviewer outputs strict JSON matching `scripts/schemas/cross-review.schema.json`. Only concrete findings with `file:line` proof and minimal fix can trigger `FAIL`.
+4. **Structured Review Verdict**: Reviewer outputs strict JSON matching `scripts/schemas/cross-review.schema.json`. A `PASS` needs evidence for at least one criterion, all required criteria checked exactly once, all checks passing and no P0/P1 findings. Missing evidence means `UNVERIFIED` and a `FAIL` verdict.
 5. **Loop Cap (`max_rounds = 3`)**: Prevents runaway token spend. If round 3 still fails, stop cleanly and hand the human `.audit/<slug>.decisions.tsv` + latest verdict JSON.
 6. **Append-Only Decision Trail**: Every stage appends one sanitized TSV row to `.audit/<slug>.decisions.tsv` (`ts`, `phase`, `decision`, `why`, `evidence`, `result`).
 7. **Never Auto-Delete Uncommitted Files**: Worktree cleanup checks `git status --porcelain` first; uncommitted files require human sign-off.
@@ -94,6 +94,8 @@ npm run agent:pipeline -- --task-file .plan/task-fix-fee.md --executor codex --r
 ```
 
 ### Mode B: Standalone Cross-Model Code Review (For Any Manual or Agent Branch)
+
+Use `--rubric FILE` to check every item in a Task Brief or PR template. Put one criterion per line under `## Acceptance Criteria` or `## 验收标准`. A standalone list also works. The reviewer must copy the exact text of each criterion after removing list numbers, bullets and checkboxes. The pipeline passes the Task Brief automatically and checks coverage again against the original brief.
 
 Review uncommitted changes with Codex (`gpt-6.3-astra`, `high` reasoning effort, auto-resolves bundled Codex CLI 0.177+):
 ```bash

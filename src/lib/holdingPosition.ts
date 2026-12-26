@@ -275,7 +275,7 @@ export function calculateHoldingTxnFee(
 
 /** Balance-mode ledger: direct snapshots reset the anchor; principal flows continue from it. */
 export function deriveBalanceHoldingTimeline(txns: HoldingTxn[]): BalanceHoldingTimelineEntry[] {
-  const chron = [...txns].sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt);
+  const chron = [...txns].sort(compareHoldingTxnsChronologically);
   let balance = 0;
   return chron.map(tx => {
     let underflow = false;

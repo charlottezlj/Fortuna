@@ -14,6 +14,7 @@ import type {
 import { getHoldingContractMultiplier, type UsOptionRight } from './lib/usOption';
 import { CURRENT_AUTOMATIC_SNAPSHOT_SCHEMA_VERSION } from './lib/snapshotSchema';
 import type { ExcelBackupFailure } from './lib/excelBackup';
+import { isValidHoldingTxnTime } from './lib/holdingTxnTime';
 import { normalizeLocalTime } from './lib/localDate';
 import {
   calculateAutoTxnFee,
@@ -718,7 +719,7 @@ export async function importData(jsonData: string): Promise<boolean> {
           if (value === undefined && ['quantitySnapshot', 'costPriceSnapshot', 'marketPriceSnapshot', 'balanceSnapshot', 'fee'].includes(field)) continue;
           if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return false;
         }
-        if (!Number.isSafeInteger(row.createdAt) || row.createdAt >= Number.MAX_SAFE_INTEGER) return false;
+        if (!isValidHoldingTxnTime(row.createdAt)) return false;
         if (row.feeSource !== undefined && row.feeSource !== 'auto' && row.feeSource !== 'manual') return false;
         if (row.executionTime !== undefined && !normalizeLocalTime(row.executionTime)) return false;
         if (row.costPriceSnapshot !== undefined && row.quantitySnapshot === undefined) return false;

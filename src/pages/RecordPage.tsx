@@ -12,7 +12,6 @@ import { formatLocalDate } from '../lib/localDate';
 import { isAccountHidden, isAccountIncludedInTotals } from '../lib/accountPreferences';
 import { DEFAULT_ARCHIVE_FILTERS, queryArchive } from '../lib/archiveQuery';
 import ArchiveControls from '../components/ArchiveControls';
-import PriceMonitorPanel from '../components/PriceMonitorPanel';
 import HomeAssetOrderDialog from '../components/HomeAssetOrderDialog';
 import './RecordPage.css';
 
@@ -397,11 +396,6 @@ export default function RecordPage({ onOpenAccount }: Props) {
   return (
     <>
       {toast && <div className={`toast ${toast.type}`} role={toast.type === 'error' ? 'alert' : 'status'} aria-live="polite">{toast.msg}</div>}
-      {!loading && !loadError && <section className="home-monitors" aria-labelledby="home-monitors-title">
-        <h2 id="home-monitors-title">{t('home_monitor_group')}</h2>
-        <PriceMonitorPanel kind="security" />
-        <PriceMonitorPanel kind="gold" />
-      </section>}
       <div className="page-header">
         <div>
           <h1 className="page-title">Fortuna</h1>

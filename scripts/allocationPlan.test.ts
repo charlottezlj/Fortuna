@@ -14,9 +14,11 @@ import {
   resolveActiveLadderTier,
   resolveResourceClaims,
   sumLinkedProductValues,
+  sumPlanAmounts,
   sumTargetPercents,
   syncEditableLadderLabel,
   targetAmountFromPercent,
+  targetAmountMinorFromPercent,
   targetPercentFromAmount,
 } from '../src/lib/allocationPlan.ts';
 
@@ -291,4 +293,47 @@ test('parseEditableLadderRows and syncEditableLadderLabel keep inline grid edits
     { id: 'r1', label: '', triggerValue: '5.0', positionPercent: '101' },
   ], 'yield');
   assert.deepEqual(overPct, { ok: false, error: 'invalid_row' });
+});
+
+test('dividend targets account for holdings, cap fund budgets, and avoid unpriced tier signals', () => {
+  const item = { targetValue: 1000, currentValue: 250, planMode: 'dividend' as const,
+    ladderConfig: { kind: 'yield' as const, rows: [{ id: 'a', triggerValue: 4, positionPercent: 0 }] } };
+  const partial = computePlanDynamicMetrics(item, { dividendFundMinor: 60000, overrideQuote: 4 });
+  assert.equal(partial.dynamicTargetValue, 600);
+  assert.equal(partial.dynamicGapValue, 350);
+  assert.equal(partial.reserveNeededValue, 400);
+  assert.equal(computePlanDynamicMetrics(item, { dividendFundMinor: 60000 }).quoteMissing, true);
+  const capped = computePlanDynamicMetrics(item, { dividendFundMinor: 120000 });
+  assert.equal(capped.quoteMissing, false);
+  assert.equal(capped.dynamicTargetValue, 1000);
+  assert.equal(capped.reserveNeededValue, 0);
+  assert.equal(computePlanDynamicMetrics(item, { overrideQuote: 4 }).dynamicTargetValue, 0);
+});
+
+test('percentage budgets use decimal half-up rounding without truncating small percentages', () => {
+  assert.equal(targetAmountMinorFromPercent(10.05, 10), 101);
+  assert.equal(targetAmountMinorFromPercent(5_000_000, 1e-7), 1);
+  assert.equal(targetAmountMinorFromPercent(5_000_000, 9.99e-8), 0);
+  assert.equal(targetAmountMinorFromPercent(1001, 10.5), 10511);
+  assert.equal(targetAmountMinorFromPercent(1001, Number.NaN), 0);
+});
+
+test('editor quota, amount toggle and fractional tier use the same cent rounding', () => {
+  const preview = targetAmountFromPercent(1024.12, 12.5);
+  assert.equal(preview, 128.02);
+  const toggled = planPercentFromInput(String(preview), 'amount', 1024.12);
+  assert.equal(targetAmountMinorFromPercent(1024.12, toggled), 12802);
+  assert.equal(majorToMinor(1.005), 101);
+  const row = { id: 'r', triggerValue: 3, positionPercent: 10.7 };
+  const metrics = computePlanDynamicMetrics({ targetValue: 55, currentValue: 0,
+    ladderConfig: { kind: 'yield', currentQuote: 3, rows: [row] } });
+  assert.equal(targetAmountFromPercent(55, row.positionPercent), 5.89);
+  assert.equal(metrics.dynamicTargetValue, targetAmountFromPercent(55, row.positionPercent));
+});
+
+test('plan cash pools aggregate converted fractions once, including signed amounts', () => {
+  assert.equal(sumPlanAmounts([100.04, 900.41]), 1000.45);
+  assert.equal(sumPlanAmounts([0.004, 0.004, 0.004]), 0.01);
+  assert.equal(sumPlanAmounts([100.005, -99]), 1.01);
+  assert.equal(sumPlanAmounts([-0.005]), -0.01);
 });

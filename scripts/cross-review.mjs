@@ -62,7 +62,32 @@ const VALID_CATEGORIES = new Set([
   'scope-violation',
 ]);
 
-export function validateReviewVerdict(raw) {
+// Read the documented task/PR checklist or a standalone list, independently of the model.
+export function parseAcceptanceCriteria(markdown) {
+  const lines = markdown.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const title = /^#{1,6}\s+(?:Acceptance Criteria|验收标准|验收条件)[:：]?$/i;
+  const first = lines.findIndex(line => title.test(line));
+  let entries = lines;
+  if (first !== -1) {
+    entries = lines.slice(first + 1);
+    if (entries.some(line => title.test(line))) throw new Error('Duplicate Acceptance Criteria section');
+    const depth = lines[first].search(/\s/);
+    const next = entries.findIndex(line => {
+      const heading = line.match(/^(#{1,6})\s/);
+      return heading && heading[1].length <= depth;
+    });
+    if (next !== -1) entries = entries.slice(0, next);
+    entries = entries.filter(line => !/^#{1,6}\s/.test(line));
+  }
+  const criteria = entries.map(line => line
+    .replace(/^(?:[-*+]|\d+[.)])(?:\s+|$)/, '')
+    .replace(/^\[[ xX]\](?:\s+|$)/, '').trim());
+  if (!criteria.length || criteria.includes('')) throw new Error('Empty Acceptance Criteria');
+  if (new Set(criteria).size !== criteria.length) throw new Error('Duplicate Acceptance Criteria entry');
+  return criteria;
+}
+
+export function validateReviewVerdict(raw, expectedCriteria = []) {
   const obj = typeof raw === 'string' ? extractJsonObject(raw) : raw;
   if (obj && typeof obj === 'object') {
     if (obj.status === 'ERROR' || obj.is_error === true) {
@@ -139,6 +164,16 @@ export function validateReviewVerdict(raw) {
       `Inconsistent verdict: PASS reported with ${nonPassingCriteria.length} non-PASS checked_criteria (${nonPassingCriteria.map(c => c.status).join(', ')})`,
     );
   }
+  if (candidate.verdict === 'PASS') {
+    const checked = candidate.checked_criteria.map(item => item.criterion.trim());
+    if (!checked.length) throw new Error('Inconsistent verdict: PASS with empty checked_criteria');
+    const unique = new Set(checked);
+    const matches = expectedCriteria.length === 0 ||
+      (unique.size === expectedCriteria.length && expectedCriteria.every(text => unique.has(text)));
+    if (unique.size !== checked.length || !matches) {
+      throw new Error('Inconsistent verdict: PASS requires exact acceptance criteria coverage without duplicates');
+    }
+  }
   return candidate;
 }
 
@@ -182,7 +217,10 @@ export function collectReviewTarget(cwd, { mode, base = 'main', commit = 'HEAD',
   return { scopeLabel, stat, diff: boundedDiff, truncated };
 }
 
-export function buildReviewPrompt({ scopeLabel, stat, diff, rubricText = '', schemaText }) {
+export function buildReviewPrompt({
+  scopeLabel, stat, diff, rubricText = '', schemaText,
+  expectedCriteria = rubricText ? parseAcceptanceCriteria(rubricText) : [],
+}) {
   return [
     'You are an independent cross-model code reviewer for the Fortuna repository.',
     'Do NOT modify any files. You are strictly read-only.',
@@ -194,7 +232,11 @@ export function buildReviewPrompt({ scopeLabel, stat, diff, rubricText = '', sch
     '- P1 (blocking): unmet acceptance criterion, edge-case bug, broken version/release sync, i18n/scope violation.',
     '- P2 (non-blocking): maintainability debt, missing edge test, minor UX issue.',
     '- P3 (non-blocking): low-impact cleanup note.',
-    '- Set verdict="PASS" ONLY if there are zero P0 and zero P1 findings.',
+    '- PASS requires at least one checked criterion, all criteria passing with evidence, and zero P0/P1 findings.',
+    expectedCriteria.length
+      ? `- Copy each of these strings verbatim into checked_criteria[].criterion exactly once, with no extras: ${JSON.stringify(expectedCriteria)}`
+      : '- Identify and verify concrete acceptance criteria for this diff.',
+    '- If evidence is missing, mark the criterion UNVERIFIED and return FAIL.',
     '- Every finding MUST include concrete file, line number, proof, and minimal_fix.',
     '',
     `## Review Scope: ${scopeLabel}`,
@@ -352,8 +394,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const opts = parseCliArgs(process.argv.slice(2));
   const schemaText = readFileSync(DEFAULT_SCHEMA_PATH, 'utf8');
   const rubricText = opts.rubric ? readFileSync(opts.rubric, 'utf8') : '';
+  const expectedCriteria = opts.rubric ? parseAcceptanceCriteria(rubricText) : [];
   const target = collectReviewTarget(opts.cwd, opts);
-  const prompt = buildReviewPrompt({ ...target, rubricText, schemaText });
+  const prompt = buildReviewPrompt({ ...target, rubricText, schemaText, expectedCriteria });
 
   if (opts.dryRun) {
     process.stdout.write(JSON.stringify({
@@ -362,6 +405,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       model: opts.model || '(default)',
       scope: target.scopeLabel,
       promptChars: prompt.length,
+      criteriaCount: expectedCriteria.length,
       diffTruncated: target.truncated,
       out: opts.out,
       log: opts.log,
@@ -379,7 +423,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     timeoutMs: opts.timeoutMs,
   });
 
-  const verdict = validateReviewVerdict(raw);
+  const verdict = validateReviewVerdict(raw, expectedCriteria);
   writeFileSync(opts.out, `${JSON.stringify(verdict, null, 2)}\n`, 'utf8');
 
   const blockingCount = verdict.findings.filter(f => f.severity === 'P0' || f.severity === 'P1').length;

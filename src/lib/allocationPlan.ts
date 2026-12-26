@@ -50,8 +50,43 @@ export interface PrimaryValueLike {
 
 const finiteOrZero = (value: number) => Number.isFinite(value) ? value : 0;
 
+function planDecimal(value: number) {
+  const [mantissa, exponent = '0'] = String(finiteOrZero(value)).split('e');
+  const [whole, fraction = ''] = mantissa.split('.');
+  return { coefficient: BigInt(whole + fraction), scale: fraction.length - Number(exponent) };
+}
+
+function roundedPlanInteger(coefficient: bigint, scale: number): number {
+  if (scale <= 0) return Number(coefficient * 10n ** BigInt(-scale));
+  const divisor = 10n ** BigInt(scale);
+  const half = coefficient < 0n ? -divisor / 2n : divisor / 2n;
+  return Number((coefficient + half) / divisor);
+}
+
+// Keep fractional currency conversions until the entire pool is summed.
+export function sumPlanAmounts(values: number[]): number {
+  const decimals = values.map(planDecimal);
+  const scale = decimals.reduce((max, part) => Math.max(max, part.scale), 2);
+  const total = decimals.reduce((sum, part) => (
+    sum + part.coefficient * 10n ** BigInt(scale - part.scale)
+  ), 0n);
+  return roundedPlanInteger(total, scale - 2) / 100;
+}
+
+// A major-unit base times a percentage is already in cents.
+function roundedPlanProduct(base: number, percent: number, extraScale: number): number {
+  if (base <= 0 || percent <= 0) return 0;
+  const amount = planDecimal(base);
+  const rate = planDecimal(percent);
+  return roundedPlanInteger(amount.coefficient * rate.coefficient, amount.scale + rate.scale + extraScale);
+}
+
+export function targetAmountMinorFromPercent(base: number, percent: number): number {
+  return roundedPlanProduct(base, percent, 0);
+}
+
 export function majorToMinor(value: number): number {
-  return Math.max(0, Math.round(finiteOrZero(value) * 100));
+  return targetAmountMinorFromPercent(value, 100);
 }
 
 export function minorToMajor(value: number | undefined): number | undefined {
@@ -128,6 +163,7 @@ export function targetAmountFromPercent(
   primaryToTargetRate = 1,
 ): number {
   if (base <= 0 || primaryToTargetRate <= 0) return 0;
+  if (primaryToTargetRate === 1) return targetAmountMinorFromPercent(base, targetPercent) / 100;
   return finiteOrZero(base) * finiteOrZero(targetPercent) * finiteOrZero(primaryToTargetRate) / 100;
 }
 
@@ -527,7 +563,7 @@ export function computePlanDynamicMetrics(
     ladderConfig?: PlanLadderConfig;
     stockCards?: PlanStockCard[];
   },
-  options: { overrideQuote?: number } = {},
+  options: { overrideQuote?: number; dividendFundMinor?: number } = {},
 ): PlanDynamicMetrics {
   const mode: PlanManagementMode = item.planMode ?? (item.ladderConfig ? 'ladder' : item.stockCards?.length ? 'stocks' : 'simple');
   const fullTarget = Math.max(0, finiteOrZero(item.targetValue));
@@ -539,11 +575,21 @@ export function computePlanDynamicMetrics(
       : item.ladderConfig;
     const resolvedLadder = resolveActiveLadderTier(fallbackLadder, options.overrideQuote);
     // Without a quote no tier can be placed, so never fabricate a 100% "buy to full" stance.
-    const quoteMissing = !resolvedLadder;
-    const activePositionPercent = resolvedLadder ? resolvedLadder.activeRow.positionPercent : null;
-    const dynamicTargetValue = activePositionPercent === null ? fullTarget : Math.round(fullTarget * activePositionPercent) / 100;
-    const reserveNeededValue = Math.max(0, Math.round((fullTarget - dynamicTargetValue) * 100) / 100);
-    const dynamicGapValue = Math.round((dynamicTargetValue - current) * 100) / 100;
+    // The fund sub-plan already has its own budget and entry grids. Only the
+    // remaining quota follows the parent yield tier. Never count the fund twice.
+    const fullMinor = targetAmountMinorFromPercent(fullTarget, 100);
+    const fundMinor = mode === 'dividend'
+      ? Math.min(fullMinor, Math.max(0, options.dividendFundMinor ?? 0)) : 0;
+    const fullyFunded = fundMinor > 0 && fundMinor === fullMinor;
+    const quoteMissing = !resolvedLadder && !fullyFunded;
+    const tier = resolvedLadder?.activeRow.positionPercent ?? 100;
+    // The remaining quota is already in cents, so divide the percentage by 100.
+    const targetMinor = fundMinor + roundedPlanProduct(fullMinor - fundMinor, tier, 2);
+    const dynamicTargetValue = quoteMissing ? fullTarget : targetMinor / 100;
+    const activePositionPercent = quoteMissing ? null
+      : fundMinor > 0 ? Math.round(targetMinor / fullMinor * 10000) / 100 : tier;
+    const reserveNeededValue = quoteMissing ? 0 : Math.max(0, fullMinor - targetMinor) / 100;
+    const dynamicGapValue = (targetMinor - targetAmountMinorFromPercent(current, 100)) / 100;
     return {
       mode,
       activePositionPercent,

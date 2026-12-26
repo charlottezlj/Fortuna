@@ -476,6 +476,13 @@ export default function PortfolioPanel({ account, onChanged, onOpenApiSettings, 
       underflow: timeline.some(entry => entry.underflow),
     };
   };
+  const showTxnError = (cause: unknown) => {
+    const code = cause instanceof Error ? cause.message : '';
+    if (code === 'SELL_EXCEEDS_AVAILABLE') alert(t('holding_txn_timeline_error'));
+    else if (code === 'BALANCE_DECREASE_EXCEEDS') alert(t('balance_decrease_exceeds'));
+    else if (code === 'HOLDING_TXN_TIMESTAMP_OVERFLOW') alert(t('holding_txn_timestamp_error'));
+    else alert(t('holding_txn_write_error'));
+  };
   const handleSaveTxn = async () => {
     if (!txnHolding) return;
     const shares = parseFloat(txnShares);
@@ -506,13 +513,23 @@ export default function PortfolioPanel({ account, onChanged, onOpenApiSettings, 
     }
     setTxnFeeError('');
     const input = { date: txnDate, kind: txnKind, shares, price, fee, note: txnNote.trim() || undefined };
-    if (editingTxn) await updateHoldingTxn(editingTxn.id, input);
-    else await addHoldingTxn(account.id, txnHolding.id, input);
+    try {
+      if (editingTxn) await updateHoldingTxn(editingTxn.id, input);
+      else await addHoldingTxn(account.id, txnHolding.id, input);
+    } catch (cause) {
+      showTxnError(cause);
+      return;
+    }
     setTxnHolding(null); setEditingTxn(null);
     await changed();
   };
   const handleDeleteTxn = async (id: string) => {
-    await deleteHoldingTxn(id);
+    try {
+      await deleteHoldingTxn(id);
+    } catch (cause) {
+      showTxnError(cause);
+      return;
+    }
     setConfirmDeleteTxn(null);
     await changed();
   };
@@ -536,10 +553,15 @@ export default function PortfolioPanel({ account, onChanged, onOpenApiSettings, 
     const target = parseFloat(adjustInput);
     if (isNaN(target) || target < 0) return;
     const note = adjustNote.trim() || t('balance_adjustment_note');
-    if (editingBalanceTxn) {
-      await updateHoldingBalanceSnapshot(editingBalanceTxn.id, target, adjustDate, note);
-    } else {
-      await setHoldingBalance(account.id, adjustHolding.id, target, adjustDate, note);
+    try {
+      if (editingBalanceTxn) {
+        await updateHoldingBalanceSnapshot(editingBalanceTxn.id, target, adjustDate, note);
+      } else {
+        await setHoldingBalance(account.id, adjustHolding.id, target, adjustDate, note);
+      }
+    } catch (cause) {
+      showTxnError(cause);
+      return;
     }
     closeBalanceAdjustment();
     await changed();
@@ -578,7 +600,8 @@ export default function PortfolioPanel({ account, onChanged, onOpenApiSettings, 
       await changed();
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : '';
-      setBatchError(t('holding_import_error_' + message.replace(/^HOLDING_POSITION_/, '').toLowerCase(), { defaultValue: t('holding_import_failed') }));
+      setBatchError(message === 'HOLDING_TXN_TIMESTAMP_OVERFLOW' ? t('holding_txn_timestamp_error')
+        : t('holding_import_error_' + message.replace(/^HOLDING_POSITION_/, '').toLowerCase(), { defaultValue: t('holding_import_failed') }));
     } finally { setBatchBusy(false); }
   };
 
@@ -1246,7 +1269,7 @@ export default function PortfolioPanel({ account, onChanged, onOpenApiSettings, 
             )}
             <div className="modal-actions">
               <button className="btn btn-secondary btn-block" onClick={() => { setShowHoldingForm(false); setEditingHolding(null); }}>{t('cancel')}</button>
-              <button className="btn btn-primary btn-block" onClick={handleSaveHolding}>{editingHolding ? t('save') : t('create')}</button>
+              <button className="btn btn-primary btn-block" onClick={() => void handleSaveHolding().catch(showTxnError)}>{editingHolding ? t('save') : t('create')}</button>
             </div>
           </div>
         </div>
@@ -1526,7 +1549,7 @@ export default function PortfolioPanel({ account, onChanged, onOpenApiSettings, 
             <div className="confirm-msg">{t(isBalancePortfolio ? 'delete_product_confirm' : 'delete_holding_confirm')}</div>
             <div className="confirm-actions">
               <button className="btn btn-secondary" onClick={() => setConfirmDeleteHolding(null)}>{t('cancel')}</button>
-              <button className="btn btn-danger" onClick={() => handleDeleteHolding(confirmDeleteHolding)}>{t('confirm_delete')}</button>
+              <button className="btn btn-danger" onClick={() => void handleDeleteHolding(confirmDeleteHolding).catch(showTxnError)}>{t('confirm_delete')}</button>
             </div>
           </div>
         </div>
