@@ -113,6 +113,7 @@ async function fetchCsindexTable(indexCode: string): Promise<unknown[][] | undef
 
 function isFreshEntry(entry: DividendFundMarketCacheEntry | undefined, today: string, now: number, needsFundDetail: boolean): boolean {
   if (!entry || now - entry.fetchedAt > CACHE_FRESH_MS) return false;
+  if (entry.navFailedAt !== undefined || entry.indexYieldFailedAt !== undefined) return false;
   if (needsFundDetail && (!entry.payout || !entry.navHistory?.length)) return false;
   if (entry.indexCode && isCsindexIndicatorSupported(entry.indexCode) && !entry.indexYield) return false;
   return dateInChina(new Date(entry.fetchedAt)) === today;
@@ -204,16 +205,19 @@ export async function refreshDividendFundMarketData(
   }
 
   const indexYields = new Map<string, DividendFundIndexYield>();
+  const failedIndexCodes = new Set<string>();
   await Promise.all([...indexCodesToFetch].map(async indexCode => {
     try {
       const table = await fetchCsindexTable(indexCode);
       if (!table) {
         failed += 1;
+        failedIndexCodes.add(indexCode);
         return;
       }
       indexYields.set(indexCode, parseCsindexDividendYield(table, indexCode, asOf));
     } catch {
       failed += 1;
+      failedIndexCodes.add(indexCode);
     }
   }));
 
@@ -223,11 +227,12 @@ export async function refreshDividendFundMarketData(
     const info = fundInfos.get(code);
     const defaultIndex = defaultIndexCodeForFund(fund);
     const indexCode = info?.basic?.indexCode ?? previous?.indexCode ?? defaultIndex.indexCode;
+    const upperIndexCode = indexCode?.toUpperCase();
     const indexName = info?.basic?.indexName ?? previous?.indexName ?? defaultIndex.indexNameZh;
-    const indexYield = (indexCode ? indexYields.get(indexCode) : undefined) ?? previous?.indexYield;
+    const indexYield = (upperIndexCode ? indexYields.get(upperIndexCode) : undefined) ?? previous?.indexYield;
     const payout = info?.payout ?? previous?.payout;
-    const navMicros = info?.basic?.navMicros ?? previous?.navMicros;
-    const navDate = info?.basic?.navDate ?? previous?.navDate;
+    const navMicros = info?.basic?.navMicros ?? info?.navHistory?.[0]?.navMicros ?? previous?.navMicros;
+    const navDate = info?.basic?.navDate ?? info?.navHistory?.[0]?.date ?? previous?.navDate;
     const basicPoint = info?.basic?.navMicros && info.basic.navDate
       ? [{ date: info.basic.navDate, navMicros: info.basic.navMicros }]
       : [];
@@ -235,8 +240,12 @@ export async function refreshDividendFundMarketData(
       [...(info?.navHistory ?? []), ...basicPoint],
       previous?.navHistory ?? [],
     );
+    const navSucceeded = Boolean(info?.basic?.navMicros || info?.navHistory?.length);
+    const navFailed = !navSucceeded;
+    const indexRequested = Boolean(upperIndexCode && indexCodesToFetch.has(upperIndexCode));
+    const indexFailed = Boolean(indexRequested && upperIndexCode && failedIndexCodes.has(upperIndexCode));
 
-    if (!info?.basic && !info?.payout && !info?.navHistory && !indexYield) continue;
+    if (!info?.basic && !info?.payout && !info?.navHistory && !indexYield && !previous && !navFailed && !indexFailed) continue;
 
     const matchedNav = indexYield
       ? mergedHistory.find(point => point.date === indexYield.asOf)?.navMicros
@@ -264,7 +273,9 @@ export async function refreshDividendFundMarketData(
       ...(payout ? { payout } : {}),
       ...(nextAnchor ? { anchorSnapshot: nextAnchor } : {}),
       ...(updateNotice ? { updateNotice } : {}),
-      fetchedAt: now,
+      ...(navFailed ? { navFailedAt: now } : {}),
+      ...(indexFailed ? { indexYieldFailedAt: now } : {}),
+      fetchedAt: navFailed || indexFailed ? (previous?.fetchedAt ?? 0) : now,
     });
   }
 
@@ -275,6 +286,17 @@ export async function refreshDividendFundMarketData(
       ...(indexYield.indexNameZh ? { indexName: indexYield.indexNameZh } : {}),
       indexYield,
       fetchedAt: now,
+    });
+  }
+  for (const indexCode of failedIndexCodes) {
+    const prevIdx = snapshot.byIndexCode[indexCode];
+    writes.push({
+      key: `index:${indexCode}`,
+      indexCode,
+      ...(prevIdx?.indexName ? { indexName: prevIdx.indexName } : {}),
+      ...(prevIdx?.indexYield ? { indexYield: prevIdx.indexYield } : {}),
+      indexYieldFailedAt: now,
+      fetchedAt: prevIdx?.fetchedAt ?? 0,
     });
   }
 

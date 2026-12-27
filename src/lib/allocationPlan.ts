@@ -63,6 +63,97 @@ function roundedPlanInteger(coefficient: bigint, scale: number): number {
   return Number((coefficient + half) / divisor);
 }
 
+function decimalToNumber(coefficient: bigint, scale: number): number {
+  if (coefficient === 0n) return 0;
+  if (scale <= 0) return Number(coefficient * 10n ** BigInt(-scale));
+  const negative = coefficient < 0n;
+  const absStr = (negative ? -coefficient : coefficient).toString().padStart(scale + 1, '0');
+  const whole = absStr.slice(0, absStr.length - scale);
+  const frac = absStr.slice(absStr.length - scale).replace(/0+$/, '');
+  return Number(`${negative ? '-' : ''}${whole}${frac ? `.${frac}` : ''}`);
+}
+
+/** Multiply finite decimal numbers without binary floating-point drift (e.g. 101 * 1.025 -> 103.525). */
+export function exactDecimalProduct(...factors: number[]): number {
+  let coefficient = 1n;
+  let scale = 0;
+  for (const factor of factors) {
+    if (!Number.isFinite(factor) || factor === 0) return 0;
+    const dec = planDecimal(factor);
+    coefficient *= dec.coefficient;
+    scale += dec.scale;
+  }
+  return decimalToNumber(coefficient, scale);
+}
+
+/** Sum finite decimal numbers exactly before final minor-unit rounding. */
+export function exactDecimalSum(values: number[]): number {
+  if (values.length === 0) return 0;
+  const decimals = values.map(planDecimal);
+  const scale = decimals.reduce((max, part) => Math.max(max, part.scale), 0);
+  const total = decimals.reduce((sum, part) => (
+    sum + part.coefficient * 10n ** BigInt(scale - part.scale)
+  ), 0n);
+  return decimalToNumber(total, scale);
+}
+
+export interface PlanRational {
+  num: bigint;
+  den: bigint;
+}
+
+function gcdBigInt(a: bigint, b: bigint): bigint {
+  let x = a < 0n ? -a : a;
+  let y = b < 0n ? -b : b;
+  while (y !== 0n) {
+    const t = x % y;
+    x = y;
+    y = t;
+  }
+  return x === 0n ? 1n : x;
+}
+
+export function normalizeRational(num: bigint, den: bigint): PlanRational {
+  if (den === 0n || num === 0n) return { num: 0n, den: 1n };
+  const sign = den < 0n ? -1n : 1n;
+  const n = num * sign;
+  const d = den * sign;
+  const g = gcdBigInt(n, d);
+  return { num: n / g, den: d / g };
+}
+
+export function decimalToRational(value: number): PlanRational {
+  if (!Number.isFinite(value) || value === 0) return { num: 0n, den: 1n };
+  const dec = planDecimal(value);
+  if (dec.scale <= 0) {
+    return { num: dec.coefficient * 10n ** BigInt(-dec.scale), den: 1n };
+  }
+  return normalizeRational(dec.coefficient, 10n ** BigInt(dec.scale));
+}
+
+export function addRational(a: PlanRational, b: PlanRational): PlanRational {
+  return normalizeRational(a.num * b.den + b.num * a.den, a.den * b.den);
+}
+
+export function mulRational(a: PlanRational, b: PlanRational): PlanRational {
+  return normalizeRational(a.num * b.num, a.den * b.den);
+}
+
+export function roundRationalToMinor(r: PlanRational): number {
+  if (r.num <= 0n || r.den <= 0n) return 0;
+  return Number((r.num * 100n + r.den / 2n) / r.den);
+}
+
+export function rationalToNumber(r: PlanRational): number {
+  if (r.num === 0n || r.den <= 0n) return 0;
+  const scaleDigits = 15;
+  const scale = 10n ** BigInt(scaleDigits);
+  const sign = r.num < 0n ? -1n : 1n;
+  const absNum = r.num < 0n ? -r.num : r.num;
+  const scaled = (absNum * scale + r.den / 2n) / r.den;
+  return decimalToNumber(scaled * sign, scaleDigits);
+}
+
 // Keep fractional currency conversions until the entire pool is summed.
 export function sumPlanAmounts(values: number[]): number {
   const decimals = values.map(planDecimal);
@@ -118,23 +209,29 @@ export function resolveResourceClaims(
     .map(claim => ({ ...claim, amount: minorToMajor(claim.amountMinor) }))
     .filter((claim): claim is ResourceClaimLike & { amount: number } => claim.amount !== undefined);
   const residual = claims.filter(claim => claim.amountMinor === undefined);
-  const requested = explicit.reduce((sum, claim) => sum + claim.amount, 0);
+  const requested = exactDecimalSum(explicit.map(claim => claim.amount));
   const overAllocated = requested > available + 0.000001;
   const scale = overAllocated && requested > 0 ? available / requested : 1;
 
   for (const claim of explicit) {
-    values.set(claim.ownerId, (values.get(claim.ownerId) ?? 0) + claim.amount * scale);
+    const contribution = overAllocated ? claim.amount * scale : claim.amount;
+    values.set(claim.ownerId, exactDecimalSum([values.get(claim.ownerId) ?? 0, contribution]));
   }
 
-  let remaining = Math.max(0, available - [...values.values()].reduce((sum, value) => sum + value, 0));
+  let remaining = Math.max(0, exactDecimalSum([available, -exactDecimalSum([...values.values()])]));
   if (remaining > 0 && residual.length > 0) {
-    const share = remaining / residual.length;
-    for (const claim of residual) {
-      values.set(claim.ownerId, (values.get(claim.ownerId) ?? 0) + share);
+    if (residual.length === 1) {
+      const claim = residual[0];
+      values.set(claim.ownerId, exactDecimalSum([values.get(claim.ownerId) ?? 0, remaining]));
+    } else {
+      const share = remaining / residual.length;
+      for (const claim of residual) {
+        values.set(claim.ownerId, exactDecimalSum([values.get(claim.ownerId) ?? 0, share]));
+      }
     }
     remaining = 0;
   } else if (remaining > 0 && fallbackOwnerId) {
-    values.set(fallbackOwnerId, (values.get(fallbackOwnerId) ?? 0) + remaining);
+    values.set(fallbackOwnerId, exactDecimalSum([values.get(fallbackOwnerId) ?? 0, remaining]));
     remaining = 0;
   }
 
@@ -153,7 +250,7 @@ export function getTargetRefKeys(target: LinkedTargetLike): string[] {
 }
 
 export function sumLinkedProductValues(products: PrimaryValueLike[]): number {
-  return products.reduce((sum, product) => sum + finiteOrZero(product.primaryValue), 0);
+  return exactDecimalSum(products.map(product => finiteOrZero(product.primaryValue)));
 }
 
 /** Convert a portfolio-level target percentage into an amount in the target currency. */
@@ -342,6 +439,7 @@ export interface PlanLadderConfig {
   symbolName?: string;
   currentQuote?: number;
   quoteDate?: string;
+  quoteFailedAt?: number;
   rows: PlanLadderRow[];
 }
 
@@ -459,6 +557,7 @@ export function isPlanLadderConfig(value: unknown): value is PlanLadderConfig {
   if (cfg.symbolName !== undefined && typeof cfg.symbolName !== 'string') return false;
   if (cfg.currentQuote !== undefined && (typeof cfg.currentQuote !== 'number' || !Number.isFinite(cfg.currentQuote) || cfg.currentQuote < 0)) return false;
   if (cfg.quoteDate !== undefined && typeof cfg.quoteDate !== 'string') return false;
+  if (cfg.quoteFailedAt !== undefined && (typeof cfg.quoteFailedAt !== 'number' || !Number.isFinite(cfg.quoteFailedAt) || cfg.quoteFailedAt < 0)) return false;
   if (!Array.isArray(cfg.rows) || cfg.rows.length > 200) return false;
   return cfg.rows.every(row => (
     Boolean(row)
@@ -517,6 +616,14 @@ export function resolveActiveLadderTier(
   overrideQuote?: number,
 ): ResolvedLadderTier | null {
   if (!config || !Array.isArray(config.rows) || config.rows.length === 0) return null;
+  if (
+    config.kind !== 'yield'
+    && config.quoteFailedAt !== undefined
+    && config.symbol
+    && /^\d{6}$/.test(config.symbol.trim())
+  ) {
+    return null;
+  }
   const quote = overrideQuote ?? config.currentQuote;
   if (quote === undefined || !Number.isFinite(quote) || quote <= 0) return null;
 
@@ -545,14 +652,16 @@ export function resolveActiveLadderTier(
 
 export interface PlanDynamicMetrics {
   mode: PlanManagementMode;
-  /** Position ratio at the active ladder tier; null when no quote is available to place a tier. */
+  /** Active tier or share of the full quota covered by the current grid targets. */
   activePositionPercent: number | null;
   dynamicTargetValue: number;
   reserveNeededValue: number;
   dynamicGapValue: number;
   resolvedLadder: ResolvedLadderTier | null;
-  /** True when a ladder/dividend plan has tiers but no quote, so a tier cannot be placed. */
+  /** Unresolved tiers have no actionable gap or reserve, even if a subtotal is known. */
   quoteMissing: boolean;
+  /** True when an attributed position lacks a usable valuation or cannot reconcile to plan resources. */
+  actualMissing?: boolean;
 }
 
 export function computePlanDynamicMetrics(
@@ -563,33 +672,39 @@ export function computePlanDynamicMetrics(
     ladderConfig?: PlanLadderConfig;
     stockCards?: PlanStockCard[];
   },
-  options: { overrideQuote?: number; dividendFundMinor?: number } = {},
+  options: {
+    overrideQuote?: number;
+    dividendGrid?: { targetMinor: number; pending: boolean; actualMissing?: boolean };
+    actualMissing?: boolean;
+    currentMinor?: number;
+  } = {},
 ): PlanDynamicMetrics {
   const mode: PlanManagementMode = item.planMode ?? (item.ladderConfig ? 'ladder' : item.stockCards?.length ? 'stocks' : 'simple');
   const fullTarget = Math.max(0, finiteOrZero(item.targetValue));
   const current = Math.max(0, finiteOrZero(item.currentValue));
+  const actualMinor = options.currentMinor ?? majorToMinor(current);
+  const actualMissing = Boolean(options.actualMissing || options.dividendGrid?.actualMissing);
 
   if (mode === 'ladder' || mode === 'dividend') {
-    const fallbackLadder = mode === 'dividend' && (!item.ladderConfig || item.ladderConfig.rows.length === 0)
+    const grid = mode === 'dividend' ? options.dividendGrid : undefined;
+    const fallbackLadder = mode === 'dividend' && !item.ladderConfig?.rows.length
       ? buildPresetLadderConfig('dividend_yield')
       : item.ladderConfig;
-    const resolvedLadder = resolveActiveLadderTier(fallbackLadder, options.overrideQuote);
-    // Without a quote no tier can be placed, so never fabricate a 100% "buy to full" stance.
-    // The fund sub-plan already has its own budget and entry grids. Only the
-    // remaining quota follows the parent yield tier. Never count the fund twice.
-    const fullMinor = targetAmountMinorFromPercent(fullTarget, 100);
-    const fundMinor = mode === 'dividend'
-      ? Math.min(fullMinor, Math.max(0, options.dividendFundMinor ?? 0)) : 0;
-    const fullyFunded = fundMinor > 0 && fundMinor === fullMinor;
-    const quoteMissing = !resolvedLadder && !fullyFunded;
+    const resolvedLadder = grid ? null : resolveActiveLadderTier(fallbackLadder, options.overrideQuote);
+    const fullMinor = majorToMinor(fullTarget);
+    const quoteMissing = grid ? grid.pending : !resolvedLadder;
     const tier = resolvedLadder?.activeRow.positionPercent ?? 100;
-    // The remaining quota is already in cents, so divide the percentage by 100.
-    const targetMinor = fundMinor + roundedPlanProduct(fullMinor - fundMinor, tier, 2);
-    const dynamicTargetValue = quoteMissing ? fullTarget : targetMinor / 100;
+    // Children may exceed their parent's quota. Keep their total visible and floor only the reserve.
+    const targetMinor = grid?.targetMinor ?? roundedPlanProduct(fullMinor, tier, 2);
+    const dynamicTargetValue = targetMinor / 100;
     const activePositionPercent = quoteMissing ? null
-      : fundMinor > 0 ? Math.round(targetMinor / fullMinor * 10000) / 100 : tier;
+      : grid
+        ? (fullMinor > 0
+            ? Number((BigInt(Math.max(0, targetMinor)) * 10000n + BigInt(fullMinor) / 2n) / BigInt(fullMinor)) / 100
+            : 0)
+        : tier;
     const reserveNeededValue = quoteMissing ? 0 : Math.max(0, fullMinor - targetMinor) / 100;
-    const dynamicGapValue = (targetMinor - targetAmountMinorFromPercent(current, 100)) / 100;
+    const dynamicGapValue = quoteMissing || actualMissing ? 0 : (targetMinor - actualMinor) / 100;
     return {
       mode,
       activePositionPercent,
@@ -598,6 +713,7 @@ export function computePlanDynamicMetrics(
       dynamicGapValue,
       resolvedLadder,
       quoteMissing,
+      ...(actualMissing ? { actualMissing: true } : {}),
     };
   }
 
@@ -606,9 +722,11 @@ export function computePlanDynamicMetrics(
       sum + (finiteOrZero(card.weightPercent) * finiteOrZero(card.targetPositionPercent)) / 100
     ), 0);
     const activePositionPercent = Math.min(100, Math.max(0, Math.round(weightedPct * 100) / 100));
-    const dynamicTargetValue = Math.round(fullTarget * activePositionPercent) / 100;
-    const reserveNeededValue = Math.max(0, Math.round((fullTarget - dynamicTargetValue) * 100) / 100);
-    const dynamicGapValue = Math.round((dynamicTargetValue - current) * 100) / 100;
+    const fullMinor = majorToMinor(fullTarget);
+    const targetMinor = targetAmountMinorFromPercent(fullTarget, activePositionPercent);
+    const dynamicTargetValue = targetMinor / 100;
+    const reserveNeededValue = Math.max(0, fullMinor - targetMinor) / 100;
+    const dynamicGapValue = actualMissing ? 0 : (targetMinor - actualMinor) / 100;
     return {
       mode,
       activePositionPercent,
@@ -617,18 +735,102 @@ export function computePlanDynamicMetrics(
       dynamicGapValue,
       resolvedLadder: null,
       quoteMissing: false,
+      ...(actualMissing ? { actualMissing: true } : {}),
     };
   }
 
   // 'simple' mode (or empty 'stocks'): 100% of quota is active
+  const fullMinor = majorToMinor(fullTarget);
   return {
     mode,
     activePositionPercent: 100,
     dynamicTargetValue: fullTarget,
     reserveNeededValue: 0,
-    dynamicGapValue: Math.round((fullTarget - current) * 100) / 100,
+    dynamicGapValue: actualMissing ? 0 : (fullMinor - actualMinor) / 100,
     resolvedLadder: null,
     quoteMissing: false,
+    ...(actualMissing ? { actualMissing: true } : {}),
+  };
+}
+
+export interface ResolvedChildTargetActionMetrics {
+  gridPending: boolean;
+  hasKnownCurrentTarget: boolean;
+  currentTargetMinor: number;
+  currentTargetAmount: number;
+  currentGapValue: number | null;
+}
+
+/** Shared active-tier target amount and actionable gap calculation for child targets across Plan UI and Portable Snapshot. */
+export function resolvePlanChildTargetMetrics(
+  parent: {
+    mode?: PlanManagementMode;
+    planMode?: PlanManagementMode;
+    ladderConfig?: PlanLadderConfig;
+    stockCards?: PlanStockCard[];
+    quoteMissing: boolean;
+    actualMissing?: boolean;
+    activePositionPercent: number | null;
+    resolvedLadder: ResolvedLadderTier | null;
+    hasDividendGrids?: boolean;
+  },
+  target: {
+    targetAmount: number;
+    currentValue: number;
+    currentMinor?: number;
+    actualMissing?: boolean;
+    gridSubtotal?: { targetMinor: number; pending: boolean; actualMissing?: boolean };
+  },
+): ResolvedChildTargetActionMetrics {
+  const planMode = parent.mode ?? parent.planMode ?? (parent.ladderConfig ? 'ladder' : parent.stockCards?.length ? 'stocks' : 'simple');
+  const gridSubtotal = target.gridSubtotal;
+  const targetActualMissing = Boolean(target.actualMissing || gridSubtotal?.actualMissing);
+  let gridPending = false;
+  let currentTargetMinor = 0;
+  let hasKnownCurrentTarget = false;
+  if (gridSubtotal) {
+    gridPending = gridSubtotal.pending;
+    currentTargetMinor = gridSubtotal.targetMinor;
+    hasKnownCurrentTarget = true;
+  } else if (planMode === 'simple') {
+    currentTargetMinor = majorToMinor(target.targetAmount);
+    hasKnownCurrentTarget = true;
+  } else if (planMode === 'ladder') {
+    if (parent.quoteMissing) {
+      gridPending = true;
+    } else {
+      const tierPct = parent.resolvedLadder?.activeRow.positionPercent
+        ?? (typeof parent.activePositionPercent === 'number' ? parent.activePositionPercent : 100);
+      currentTargetMinor = targetAmountMinorFromPercent(target.targetAmount, tierPct);
+      hasKnownCurrentTarget = true;
+    }
+  } else if (planMode === 'stocks') {
+    if (parent.quoteMissing) {
+      gridPending = true;
+    } else {
+      const tierPct = typeof parent.activePositionPercent === 'number' ? parent.activePositionPercent : 100;
+      currentTargetMinor = targetAmountMinorFromPercent(target.targetAmount, tierPct);
+      hasKnownCurrentTarget = true;
+    }
+  } else if (!parent.hasDividendGrids && !parent.quoteMissing) {
+    const tierPct = parent.resolvedLadder?.activeRow.positionPercent
+      ?? (typeof parent.activePositionPercent === 'number' ? parent.activePositionPercent : 100);
+    currentTargetMinor = targetAmountMinorFromPercent(target.targetAmount, tierPct);
+    hasKnownCurrentTarget = true;
+  } else {
+    gridPending = true;
+  }
+  const currentTargetAmount = currentTargetMinor / 100;
+  const actualMinor = target.currentMinor ?? majorToMinor(target.currentValue);
+  const currentGapValue = gridPending || targetActualMissing
+    ? null
+    : (currentTargetMinor - actualMinor) / 100;
+  return {
+    gridPending,
+    hasKnownCurrentTarget,
+    currentTargetMinor,
+    currentTargetAmount,
+    currentGapValue,
   };
 }
 
@@ -637,6 +839,69 @@ export interface EditableLadderRowInput {
   label: string;
   triggerValue: string;
   positionPercent: string;
+}
+
+/** Rebuilds a ladder configuration from form inputs while preserving quoteDate and quoteFailedAt
+ * when the ladder kind, symbol, and cached currentQuote were not intentionally changed, and clearing
+ * inherited quotes when the ladder kind or symbol changed without an explicit replacement quote. */
+export function buildPlanLadderConfigFromDraft(
+  draft: {
+    mode: PlanManagementMode;
+    kind: PlanLadderKind;
+    symbol: string;
+    symbolName: string;
+    currentQuote: string;
+    rows: readonly EditableLadderRowInput[];
+  },
+  previous?: PlanLadderConfig,
+  options?: { quoteExplicitlyEdited?: boolean },
+): PlanLadderConfig | undefined {
+  if (draft.mode !== 'ladder' && draft.mode !== 'dividend') return undefined;
+  const validRows: PlanLadderRow[] = draft.rows.flatMap((row, idx) => {
+    const tv = Number(row.triggerValue);
+    const pct = Number(row.positionPercent);
+    if (!Number.isFinite(tv) || tv < 0 || !Number.isFinite(pct) || pct < 0 || pct > 100) return [];
+    return [{
+      id: row.id || `row-${idx + 1}`,
+      ...(row.label.trim() ? { label: row.label.trim() } : {}),
+      triggerValue: tv,
+      positionPercent: pct,
+    }];
+  });
+  if (validRows.length === 0) return undefined;
+  const resolvedKind: PlanLadderKind = draft.mode === 'dividend' ? 'yield' : draft.kind;
+  const resolvedSymbol = draft.symbol.trim() ? draft.symbol.trim().toUpperCase() : undefined;
+  const resolvedSymbolName = draft.symbolName.trim() ? draft.symbolName.trim() : undefined;
+  const parsedQuote = draft.currentQuote.trim() ? Number(draft.currentQuote) : undefined;
+  const candidateQuote = parsedQuote !== undefined && Number.isFinite(parsedQuote) && parsedQuote > 0
+    ? parsedQuote
+    : undefined;
+
+  const prevSymbol = previous?.symbol?.trim() ? previous.symbol.trim().toUpperCase() : undefined;
+  const instrumentOrKindChanged = Boolean(
+    previous && (previous.kind !== resolvedKind || prevSymbol !== resolvedSymbol),
+  );
+  const inheritedStaleQuote = Boolean(
+    instrumentOrKindChanged
+    && candidateQuote === previous?.currentQuote
+    && !options?.quoteExplicitlyEdited,
+  );
+  const resolvedQuote = inheritedStaleQuote ? undefined : candidateQuote;
+  const samePricingInput = Boolean(
+    previous
+    && !instrumentOrKindChanged
+    && previous.currentQuote === resolvedQuote,
+  );
+
+  return {
+    kind: resolvedKind,
+    ...(resolvedSymbol ? { symbol: resolvedSymbol } : {}),
+    ...(resolvedSymbolName ? { symbolName: resolvedSymbolName } : {}),
+    ...(resolvedQuote !== undefined ? { currentQuote: resolvedQuote } : {}),
+    ...(samePricingInput && previous?.quoteDate !== undefined ? { quoteDate: previous.quoteDate } : {}),
+    ...(samePricingInput && previous?.quoteFailedAt !== undefined ? { quoteFailedAt: previous.quoteFailedAt } : {}),
+    rows: validRows,
+  };
 }
 
 function autoLadderLabel(kind: PlanLadderKind, triggerRaw: string): string | undefined {

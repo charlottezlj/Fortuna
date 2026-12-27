@@ -3,18 +3,19 @@ import { useTranslation } from 'react-i18next';
 import { formatAmountCompact } from '../lib/amountFormat';
 import { initializeSettings, type Settings, type PlanItem, type PlanResourceAllocation, type PlanTargetRole } from '../db';
 import {
-  getPlanStatus, getGenericTargetActionGap, createPlanItem, createInitialPlanItems, updatePlanItem, movePlanItem, deletePlanItem, setPlanTargetTotal,
-  createPlanTarget, updatePlanTarget, deletePlanTarget, inferDividendTargetRole, refreshPlanQuotes,
+  getPlanStatus, getGenericTargetActionGap, getPrimaryToCnyRateRational, createPlanItem, createInitialPlanItems, updatePlanItem, movePlanItem, deletePlanItem, setPlanTargetTotal,
+  createPlanTarget, updatePlanTarget, deletePlanTarget, inferDividendTargetRole, refreshPlanQuotes, refreshDividendFundYields,
+  resolveDividendSleeveBudgetsInCny, syncDividendSleeveBudgetsFromPlan,
   splitScope, makeScope, makeAccountScope, makeHoldingScope, makeCashScope, MARKET_KEYS, MARKET_LABEL_KEYS, EQUITY_PLAN_CATEGORIES,
   type PlanStatus, type PlanItemStatus, type PlanTargetStatus, type UnplannedEntry, type MarketKey,
 } from '../services/planService';
-import { saveDividendBudget, saveDividendStock, dividendStockEditFingerprint } from '../services/dividendService';
-import { saveDividendFundConfig } from '../services/dividendFundService';
+import { saveDividendStock, dividendStockEditFingerprint } from '../services/dividendService';
 import { refreshDividendMarketQuotes } from '../services/dividendQuoteService';
-import { dismissDividendFundUpdateNotice, loadDividendFundYieldCache, refreshDividendFundMarketData, type DividendFundYieldCacheSnapshot } from '../services/dividendFundYieldService';
+import { dismissDividendFundUpdateNotice } from '../services/dividendFundYieldService';
 import { loadDividendPlanBoard, type DividendPlanBoard, type DividendStockBoardRow } from '../services/dividendPlanBoardService';
-import { dividendFundAllocation, defaultDividendFundPlan, type DividendFund, type DividendFundPlan } from '../lib/dividendFundPlan';
-import { computeFundTierPrice, resolveFundYieldSnapshot } from '../lib/dividendFundYield';
+import { defaultDividendFundPlan } from '../lib/dividendFundPlan';
+import { visibleStockGrid, type DividendFundGrid } from '../lib/dividendPlanTargets';
+import { computeFundTierPrice } from '../lib/dividendFundYield';
 import { classicTierPriceForYield } from '../lib/dividendClassicStrategy';
 import {
   buildDividendStockTableModel,
@@ -28,13 +29,14 @@ import { useDividendQuotes } from '../hooks/useDividendQuotes';
 import { DIVIDEND_ADVISOR_READER_HASH } from '../lib/dividendAdvisorNavigation';
 import { useAppContext } from '../app-context';
 import {
+  buildPlanLadderConfigFromDraft,
   buildPresetLadderConfig,
   parseEditableLadderRows,
   planPercentFromInput,
   getResourceAllocation,
   majorToMinor,
   minorToMajor,
-  resolveActiveLadderTier,
+  resolvePlanChildTargetMetrics,
   syncEditableLadderLabel,
   targetAmountFromPercent,
   type PlanLadderConfig,
@@ -42,6 +44,7 @@ import {
   type PlanLadderPresetKey,
   type PlanLadderRow,
   type PlanManagementMode,
+  type PlanRational,
   type PlanStockCard,
 } from '../lib/allocationPlan';
 import DividendPage from './DividendPage';
@@ -78,11 +81,11 @@ export default function PlanPage() {
   ));
   const [status, setStatus] = useState<PlanStatus | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
+  const [primaryToCnyRate, setPrimaryToCnyRate] = useState<PlanRational | undefined>(undefined);
   const [dividendSummary, setDividendSummary] = useState<{
     stockCount: number;
   }>({ stockCount: 0 });
   const [board, setBoard] = useState<DividendPlanBoard | null>(null);
-  const [fundMarketCache, setFundMarketCache] = useState<DividendFundYieldCacheSnapshot>({ byFundCode: {}, byIndexCode: {} });
   const [showFundEdit, setShowFundEdit] = useState(false);
   const [targetRole, setTargetRole] = useState<PlanTargetRole | null>(null);
   const [returnFocus, setReturnFocus] = useState<string | null>(null);
@@ -104,6 +107,7 @@ export default function PlanPage() {
   const [formSymbol, setFormSymbol] = useState('');
   const [formSymbolName, setFormSymbolName] = useState('');
   const [formCurrentQuote, setFormCurrentQuote] = useState('');
+  const [formQuoteTouched, setFormQuoteTouched] = useState(false);
   const [formLadderRows, setFormLadderRows] = useState<EditableLadderRow[]>([]);
   const [formStockCards, setFormStockCards] = useState<EditableStockCard[]>([]);
 
@@ -143,40 +147,9 @@ export default function PlanPage() {
   const [tgAllocationAmounts, setTgAllocationAmounts] = useState<Record<string, string>>({});
 
   // Keep the dividend fund plan and stock workbench budgets in sync with the
-  // plan page's dividend sub-categories. Roles link a target to a sleeve; without
-  // roles the legacy whole-item quota is used.
+  // plan page's dividend sub-categories, converting primary currency to CNY.
   const syncDividendSleeves = useCallback(async (loadedStatus?: PlanStatus | null, loadedSettings?: Settings | null): Promise<boolean> => {
-    const [st, settingsRow] = await Promise.all([
-      loadedStatus ? Promise.resolve(loadedStatus) : getPlanStatus().catch(() => null),
-      loadedSettings ? Promise.resolve(loadedSettings) : initializeSettings().catch(() => null),
-    ]);
-    const divItem = st?.items.find(it => it.planMode === 'dividend');
-    if (!st || !divItem || st.base <= 0) return false;
-    const fundTarget = divItem.targets.find(tg => tg.role === 'dividend_fund');
-    const stockTarget = divItem.targets.find(tg => tg.role === 'dividend_stock');
-    const stockBudget = stockTarget
-      ? stockTarget.targetAmount
-      : fundTarget
-        ? Math.max(0, divItem.targetValue - fundTarget.targetAmount)
-        : divItem.targetValue;
-    const stockBudgetMinor = Math.round(stockBudget * 100);
-    let changed = false;
-    if (Number.isSafeInteger(stockBudgetMinor) && stockBudgetMinor >= 0
-      && (settingsRow?.dividendBudgetMinor ?? -1) !== stockBudgetMinor) {
-      await saveDividendBudget(stockBudgetMinor).catch(() => {});
-      changed = true;
-    }
-    if (fundTarget || stockTarget) {
-      const currentPlan = settingsRow?.dividendFundPlan;
-      const fundBudgetMinor = Math.round((fundTarget
-        ? fundTarget.targetAmount
-        : Math.max(0, divItem.targetValue - stockTarget!.targetAmount)) * 100);
-      if (currentPlan && (currentPlan.budgetMinor ?? -1) !== fundBudgetMinor) {
-        await saveDividendFundConfig({ ...currentPlan, budgetMinor: fundBudgetMinor }).catch(() => {});
-        changed = true;
-      }
-    }
-    return changed;
+    return syncDividendSleeveBudgetsFromPlan(loadedStatus, loadedSettings);
   }, []);
 
   const load = useCallback(async (initial = false) => {
@@ -188,15 +161,16 @@ export default function PlanPage() {
         initializeSettings(),
       ]);
       const synced = await syncDividendSleeves(st, s);
-      const [finalSettings, bd, yieldCache] = await Promise.all([
-        synced ? initializeSettings() : Promise.resolve(s),
-        loadDividendPlanBoard().catch(() => null),
-        loadDividendFundYieldCache().catch(() => ({ byFundCode: {}, byIndexCode: {} })),
-      ]);
-      setStatus(st);
+      const [finalSettings, finalStatus] = synced
+        ? await Promise.all([initializeSettings(), getPlanStatus()])
+        : [s, st];
+      const cachedCnyRate = await getPrimaryToCnyRateRational(finalSettings.primaryCurrency);
+      const loadedBoard = finalStatus.items.find(item => item.dividendGrids?.board !== undefined)?.dividendGrids?.board;
+      const bd = loadedBoard === undefined ? await loadDividendPlanBoard().catch(() => null) : loadedBoard;
+      setStatus(finalStatus);
       setSettings(finalSettings);
+      setPrimaryToCnyRate(cachedCnyRate);
       setBoard(bd);
-      setFundMarketCache(yieldCache);
       if (bd) {
         const activeStocks = bd.stocks.filter(row => row.plan.group !== 'hidden');
         setDividendSummary({
@@ -218,7 +192,7 @@ export default function PlanPage() {
       void load(true).then(() => {
         if (cancelled) return;
         void refreshPlanQuotes().then(res => {
-          if (!cancelled && res.updated > 0) void load(false);
+          if (!cancelled && (res.updated > 0 || res.failed > 0)) void load(false);
         }).catch(() => {});
       });
     });
@@ -252,8 +226,8 @@ export default function PlanPage() {
     const funds = dividendFundsRef.current;
     if (!fundYieldTargetKey || funds.length === 0) return;
     const syncYields = () => {
-      void refreshDividendFundMarketData(dividendFundsRef.current).then(res => {
-        if (res.updated > 0) void load(false);
+      void refreshDividendFundYields(dividendFundsRef.current).then(res => {
+        if (res.updated > 0 || res.failed > 0) void load(false);
       }).catch(() => {});
     };
     syncYields();
@@ -410,6 +384,8 @@ export default function PlanPage() {
     setFormLadderKind(cfg.kind);
     setFormSymbol(cfg.symbol ?? '');
     setFormSymbolName(cfg.symbolName ?? '');
+    setFormCurrentQuote('');
+    setFormQuoteTouched(false);
     setFormLadderRows(toEditableRows(cfg.rows));
     if (!formName.trim()) {
       if (preset === 'gold_518850') setFormName(t('plan_preset_gold'));
@@ -427,7 +403,7 @@ export default function PlanPage() {
       await Promise.all([
         refreshPlanQuotes().catch(() => {}),
         refreshDividendMarketQuotes().catch(() => {}),
-        refreshDividendFundMarketData(funds, { force: true }).catch(() => {}),
+        refreshDividendFundYields(funds, { force: true }).catch(() => {}),
       ]);
       await load(false);
     } finally {
@@ -448,6 +424,7 @@ export default function PlanPage() {
     setFormSymbol('');
     setFormSymbolName('');
     setFormCurrentQuote('');
+    setFormQuoteTouched(false);
     setFormLadderRows(toEditableRows(defaultCfg.rows.slice(0, 6)));
     setFormStockCards([
       {
@@ -486,6 +463,7 @@ export default function PlanPage() {
     setFormSymbol(cfg.symbol ?? '');
     setFormSymbolName(cfg.symbolName ?? '');
     setFormCurrentQuote(cfg.currentQuote !== undefined ? String(cfg.currentQuote) : '');
+    setFormQuoteTouched(false);
     setFormLadderRows(toEditableRows(cfg.rows));
 
     setFormStockCards(
@@ -528,31 +506,19 @@ export default function PlanPage() {
     setShowForm(true);
   };
 
-  const buildLadderConfigFromForm = (): PlanLadderConfig | undefined => {
-    if (formMode !== 'ladder' && formMode !== 'dividend') return undefined;
-    const validRows: PlanLadderRow[] = formLadderRows.flatMap((row, idx) => {
-      const tv = Number(row.triggerValue);
-      const pct = Number(row.positionPercent);
-      if (!Number.isFinite(tv) || tv < 0 || !Number.isFinite(pct) || pct < 0 || pct > 100) return [];
-      return [{
-        id: row.id || `row-${idx + 1}`,
-        ...(row.label.trim() ? { label: row.label.trim() } : {}),
-        triggerValue: tv,
-        positionPercent: pct,
-      }];
-    });
-    const parsedQuote = formCurrentQuote.trim() ? Number(formCurrentQuote) : undefined;
-    // No tiers means no ladder. Substituting a preset would silently swap an index or
-    // dividend plan for a different asset's price tiers (audit A3), so leave it empty.
-    if (validRows.length === 0) return undefined;
-    return {
-      kind: formMode === 'dividend' ? 'yield' : formLadderKind,
-      ...(formSymbol.trim() ? { symbol: formSymbol.trim().toUpperCase() } : {}),
-      ...(formSymbolName.trim() ? { symbolName: formSymbolName.trim() } : {}),
-      ...(parsedQuote !== undefined && Number.isFinite(parsedQuote) && parsedQuote > 0 ? { currentQuote: parsedQuote } : {}),
-      rows: validRows,
-    };
-  };
+  const buildLadderConfigFromForm = (): PlanLadderConfig | undefined =>
+    buildPlanLadderConfigFromDraft(
+      {
+        mode: formMode,
+        kind: formLadderKind,
+        symbol: formSymbol,
+        symbolName: formSymbolName,
+        currentQuote: formCurrentQuote,
+        rows: formLadderRows,
+      },
+      editingItem?.ladderConfig,
+      { quoteExplicitlyEdited: formQuoteTouched },
+    );
 
   const buildStockCardsFromForm = (): PlanStockCard[] | undefined => {
     if (formMode !== 'stocks') return undefined;
@@ -741,18 +707,13 @@ export default function PlanPage() {
 
   // Sub-page: Dividend Individual Stock Workbench
   if (subView === 'dividend') {
-    const dividendPlanItem = status.items.find(it => it.planMode === 'dividend');
-    const stockSleeveTarget = dividendPlanItem?.targets.find(tg => tg.role === 'dividend_stock');
-    const fundSleeveTarget = dividendPlanItem?.targets.find(tg => tg.role === 'dividend_fund');
-    const sharedQuota = status.base > 0 && dividendPlanItem
-      ? (stockSleeveTarget
-          ? stockSleeveTarget.targetAmount
-          : fundSleeveTarget
-            ? Math.max(0, dividendPlanItem.targetValue - fundSleeveTarget.targetAmount)
-            : dividendPlanItem.targetValue)
-      : settings.dividendBudgetMinor !== undefined
-        ? settings.dividendBudgetMinor / 100
-        : undefined;
+    const dividendPlanItem = status.items.find(
+      it => it.planMode === 'dividend' && it.targets.some(tg => tg.role === 'dividend_stock'),
+    ) ?? status.items.find(it => it.planMode === 'dividend');
+    const resolvedCnyBudgets = resolveDividendSleeveBudgetsInCny(status, settings.primaryCurrency, primaryToCnyRate);
+    const sharedQuotaMinor = dividendPlanItem && status.base > 0
+      ? (resolvedCnyBudgets.stockBudgetMinor ?? settings.dividendBudgetMinor)
+      : settings.dividendBudgetMinor;
     return (
       <DividendPage
         onBack={() => {
@@ -763,7 +724,7 @@ export default function PlanPage() {
           setSubView('plan');
           void load(false);
         }}
-        sharedQuotaMinor={sharedQuota !== undefined ? Math.round(sharedQuota * 100) : undefined}
+        sharedQuotaMinor={sharedQuotaMinor}
         onOpenFundPlan={() => {
           setReturnFocus('funds');
           setSubView('plan');
@@ -957,18 +918,48 @@ export default function PlanPage() {
     amount: masked(fmt(tg.targetAmount)),
   });
 
-  const renderSubcatMetrics = (planValue: number, actualValue: number, gapValue: number | null) => {
+  const renderSubcatMetrics = (
+    target: PlanTargetStatus,
+    gap: number | null = target.gapValue,
+    parentItem?: PlanItemStatus,
+  ) => {
+    const { targetAmount: planValue, currentValue: actualValue, gridSubtotal } = target;
+    const actualMissing = Boolean(target.actualMissing || gridSubtotal?.actualMissing || parentItem?.actualMissing);
+    const childMetrics = parentItem && !gridSubtotal
+      ? resolvePlanChildTargetMetrics({ ...parentItem, hasDividendGrids: Boolean(parentItem.dividendGrids) }, target)
+      : null;
+    const usesActiveTierTarget = Boolean(parentItem && parentItem.mode !== 'simple' && !gridSubtotal);
+    const pendingTier = Boolean(gridSubtotal?.pending || (usesActiveTierTarget && childMetrics?.gridPending));
+    const amount = gridSubtotal
+      ? gridSubtotal.targetMinor / 100
+      : usesActiveTierTarget && childMetrics
+        ? childMetrics.currentTargetAmount
+        : planValue;
+    const label = gridSubtotal?.pending
+      ? (amount ? 'plan_div_partial' : 'plan_tier_pending')
+      : pendingTier
+        ? 'plan_tier_pending'
+        : (gridSubtotal || usesActiveTierTarget) ? 'plan_div_target_now' : 'plan_subcat_plan_amount';
+    const actualMinor = target.currentMinor ?? majorToMinor(actualValue);
+    const gapValue = actualMissing
+      ? null
+      : gridSubtotal
+        ? gridSubtotal.pending ? null : (gridSubtotal.targetMinor - actualMinor) / 100
+        : gap;
     const progressPct = planValue > 0 ? (actualValue / planValue) * 100 : 0;
     return (
       <div className="plan-subcat-metrics">
-        <div className="plan-scm"><b>{masked(fmt(planValue))}</b><span>{t('plan_subcat_plan_amount')}</span></div>
-        <div className="plan-scm"><b>{masked(fmt(actualValue))}</b><span>{t('plan_subcat_actual')} {fmtPct(progressPct)}%</span></div>
+        <div className="plan-scm"><b>{pendingTier && !amount ? '—' : masked(fmt(amount))}</b><span>{t(label)}</span></div>
+        <div className="plan-scm">
+          <b>{actualMissing && !actualValue ? '—' : masked(fmt(actualValue))}</b>
+          <span>{t('plan_subcat_actual')}{actualMissing && !actualValue ? '' : ` ${fmtPct(progressPct)}%`}</span>
+        </div>
         {gapValue === null ? (
-          <div className="plan-scm"><b>—</b><span>{t('plan_tier_pending')}</span></div>
+          <div className="plan-scm"><b>—</b><span>{t(actualMissing ? 'plan_actual_pending' : 'plan_tier_pending')}</span></div>
         ) : (
           <div className="plan-scm">
             <b style={{ color: gapValue > 0 ? 'var(--warning)' : 'var(--asset-color)' }}>{masked(fmt(Math.abs(gapValue)))}</b>
-            <span>{gapValue > 0 ? t('plan_subcat_to_buy') : t('plan_subcat_to_trim')}</span>
+            <span>{(gridSubtotal || usesActiveTierTarget) && gapValue === 0 ? t('plan_pill_simple_on_target') : gapValue > 0 ? t('plan_subcat_to_buy') : t('plan_subcat_to_trim')}</span>
           </div>
         )}
       </div>
@@ -993,19 +984,8 @@ const renderSubcatQuotaLabel = (item: PlanItemStatus, tg: PlanTargetStatus | und
 /** Fund grid card: same ladder-table format as other assets, tiers follow the
  * parent sector yield ladder; tier prices stay anchored to same-day
  * index yield × fund NAV (fixed intraday, auto-updated when new official data arrives). */
-  const renderFundGridCard = (item: PlanItemStatus, fundPlan: DividendFundPlan, fund: DividendFund, sleeveAmount: number) => {
-    const sectorLadder: PlanLadderConfig = item.ladderConfig?.kind === 'yield' && item.ladderConfig.rows.length > 0
-      ? item.ladderConfig
-      : buildPresetLadderConfig('dividend_yield');
-    const fundCode = fund.code?.trim().toUpperCase();
-    const fundHolding = fundCode ? status?.holdingValuesBySymbol?.[fundCode] : undefined;
-    const fundCache = fundCode ? fundMarketCache.byFundCode[fundCode] : undefined;
-    const resolvedYield = resolveFundYieldSnapshot(
-      fund,
-      fundCache,
-      fundMarketCache.byIndexCode,
-      fundHolding?.lastPrice ? Math.round(fundHolding.lastPrice * 1_000_000) : undefined,
-    );
+  const renderFundGridCard = (grid: DividendFundGrid) => {
+    const { fund, fundCode, resolvedYield, liveYieldPct, resolved, quotaMinor, targetMinor, fundActual, actualMissing } = grid;
     const fundQuote = resolvedYield.priceMicros !== undefined
       ? resolvedYield.priceMicros / 1_000_000
       : undefined;
@@ -1016,20 +996,13 @@ const renderSubcatQuotaLabel = (item: PlanItemStatus, tg: PlanTargetStatus | und
       ? resolvedYield.impliedAnnualDpsMicros / 1_000_000
       : undefined;
     const fundYieldPct = resolvedYield.indexYield ? resolvedYield.indexYield.yieldBps / 100 : 0;
-    const liveYieldPct = resolvedYield.liveEstimatedYieldBps !== undefined
-      ? resolvedYield.liveEstimatedYieldBps / 100
-      : fundYieldPct;
-    const allocation = dividendFundAllocation({ ...fundPlan, budgetMinor: Math.round(sleeveAmount * 100) });
-    const fundQuota = minorToMajor(allocation.amounts.get(fund.id)) ?? 0;
-    const fundActual = fundHolding?.primaryValue ?? 0;
-    const resolved = resolveActiveLadderTier(sectorLadder, liveYieldPct > 0 ? liveYieldPct : undefined);
-    const activePct = resolved?.activeRow.positionPercent ?? 100;
-    const dynamicTargetVal = targetAmountFromPercent(fundQuota, activePct);
-    const dynamicGap = Math.round((dynamicTargetVal - fundActual) * 100) / 100;
+    const fundQuota = quotaMinor / 100;
+    const activePct = resolved?.activeRow.positionPercent ?? 0;
+    const dynamicGap = ((targetMinor ?? 0) - majorToMinor(fundActual)) / 100;
     const tolerance = Math.max(100, fundQuota * 0.015);
     const isAtTarget = Math.abs(dynamicGap) <= tolerance;
     const tierPrice = (tierYield: number) => computeFundTierPrice(resolvedYield, tierYield);
-    const rows = resolved?.sortedRows ?? [...sectorLadder.rows].sort((a, b) => b.triggerValue - a.triggerValue);
+    const rows = resolved?.sortedRows ?? grid.sortedRows;
     const pillClass = isAtTarget ? 'plan-pill plan-pill-target' : dynamicGap > 0 ? 'plan-pill plan-pill-buy' : 'plan-pill plan-pill-trim';
     const pillText = isAtTarget
       ? t('plan_pill_on_target', { pct: fmtPct(activePct) })
@@ -1065,13 +1038,15 @@ const renderSubcatQuotaLabel = (item: PlanItemStatus, tg: PlanTargetStatus | und
       <div className="plan-stock-subcard" key={fund.id}>
         <div className="plan-card-header-top">
           <span className="plan-subcard-name">{fund.name}{fund.code ? ` (${fund.code})` : ''}</span>
-          <span className={resolved ? pillClass : 'plan-pill plan-pill-neutral'}>{resolved ? pillText : t('plan_tier_pending')}</span>
+          <span className={resolved && !actualMissing ? pillClass : 'plan-pill plan-pill-neutral'}>
+            {!resolved ? t('plan_tier_pending') : actualMissing ? t('plan_actual_pending') : pillText}
+          </span>
         </div>
         <div className="plan-card-sub">
           {t('plan_div_fund_quota_sub', {
             weight: fmtPct(fund.weightBps / 100),
             quota: masked(fmt(fundQuota)),
-            actual: masked(fmt(fundActual)),
+            actual: actualMissing && !fundActual ? '—' : masked(fmt(fundActual)),
             price: fundQuote !== undefined && fundQuote > 0 ? fmtQuote(fundQuote, 'price') : '—',
           })}
         </div>
@@ -1110,7 +1085,7 @@ const renderSubcatQuotaLabel = (item: PlanItemStatus, tg: PlanTargetStatus | und
                 className="plan-fund-notice-btn"
                 onClick={async () => {
                   await dismissDividendFundUpdateNotice(fundCode);
-                  setFundMarketCache(await loadDividendFundYieldCache());
+                  await load(false);
                 }}
               >
                 {t('plan_div_fund_notice_dismiss')}
@@ -1152,7 +1127,7 @@ const renderSubcatQuotaLabel = (item: PlanItemStatus, tg: PlanTargetStatus | und
                   {rows.map((row, rIdx) => {
                     const isCurrent = resolved?.activeIndex === rIdx;
                     const price = tierPrice(row.triggerValue);
-                    const rowAmt = targetAmountFromPercent(fundQuota, row.positionPercent);
+                    const rowAmt = isCurrent && targetMinor !== null ? targetMinor / 100 : targetAmountFromPercent(fundQuota, row.positionPercent);
                     return (
                       <tr key={row.id} className={isCurrent ? 'row-active' : undefined}>
                         <th scope="row">{isCurrent ? '● ' : ''}{row.label ?? `${row.triggerValue.toFixed(1)}%`}</th>
@@ -1191,7 +1166,7 @@ const renderSubcatQuotaLabel = (item: PlanItemStatus, tg: PlanTargetStatus | und
 
   /** Dividend fund sleeve: sub-category quota from the plan target, fund grids inside. */
   const renderFundSleeve = (item: PlanItemStatus, fundTarget: PlanTargetStatus | undefined) => {
-    const fundPlan = settings?.dividendFundPlan ?? defaultDividendFundPlan();
+    const grids = item.dividendGrids?.funds ?? [];
     return (
       <section className="plan-subcat" id="plan-dividend-funds">
         <div className="plan-subcat-head">
@@ -1205,9 +1180,9 @@ const renderSubcatQuotaLabel = (item: PlanItemStatus, tg: PlanTargetStatus | und
         </div>
         {fundTarget ? (
           <>
-            {renderSubcatMetrics(fundTarget.targetAmount, fundTarget.currentValue, fundTarget.gapValue)}
-            {fundPlan.funds.length > 0
-              ? fundPlan.funds.map(fund => renderFundGridCard(item, fundPlan, fund, fundTarget.targetAmount))
+            {renderSubcatMetrics(fundTarget)}
+            {grids.length > 0
+              ? grids.map(renderFundGridCard)
               : <div className="plan-subcat-hint">{t('plan_div_fund_empty_hint')}</div>}
           </>
         ) : (
@@ -1261,7 +1236,8 @@ const renderSubcatQuotaLabel = (item: PlanItemStatus, tg: PlanTargetStatus | und
 
   /** Dividend stock sleeve: workbench trigger status; tap any stock to expand or edit its grid inline. */
   const renderStockSleeve = (item: PlanItemStatus, stockTarget: PlanTargetStatus | undefined) => {
-    const stocks = (board?.stocks ?? []).filter(row => row.plan.group !== 'hidden' || row.plan.shares > 0);
+    const stockBoard = item.dividendGrids?.board;
+    const stocks = (stockBoard?.stocks ?? []).filter(visibleStockGrid);
     const buyCount = stocks.filter(row => row.facts.status === 'buy').length;
     const sellCount = stocks.filter(row => row.facts.status === 'sell').length;
     const sharesLabel = (value: number) => amountVisible ? value.toLocaleString(undefined, { maximumFractionDigits: 4 }) : '••••';
@@ -1342,6 +1318,9 @@ const renderSubcatQuotaLabel = (item: PlanItemStatus, tg: PlanTargetStatus | und
     };
 
     const stockStatusInfo = (row: DividendStockBoardRow) => {
+      if (row.shareAttributionPending) {
+        return { pill: 'plan-pill plan-pill-neutral', text: t('plan_actual_pending') };
+      }
       const { facts } = row;
       if (facts.status === 'buy') {
         return {
@@ -1702,8 +1681,8 @@ const renderSubcatQuotaLabel = (item: PlanItemStatus, tg: PlanTargetStatus | und
         </div>
         {stockTarget ? (
           <>
-            {renderSubcatMetrics(stockTarget.targetAmount, stockTarget.currentValue, stockTarget.gapValue)}
-            {board ? (
+            {renderSubcatMetrics(stockTarget)}
+            {stockBoard ? (
               <>
                 <div className="plan-trigger-summary">
                   <span>{t('plan_div_stock_trigger_summary', { buy: buyCount, sell: sellCount })}</span>
@@ -1737,7 +1716,7 @@ const renderSubcatQuotaLabel = (item: PlanItemStatus, tg: PlanTargetStatus | und
         <span className="plan-subcat-title">{tg.name}<small>{subcatQuota(tg)}</small></span>
         <button type="button" className="plan-text-button" onClick={() => openEditTarget(item, tg)}>{t('edit')}</button>
       </div>
-      {renderSubcatMetrics(tg.targetAmount, tg.currentValue, getGenericTargetActionGap(item, tg))}
+      {renderSubcatMetrics(tg, getGenericTargetActionGap(item, tg), item)}
       {tg.linkedProducts.filter(product => product.primaryValue !== 0).map(product => (
         <div className="plan-subcat-product" key={product.refKey}>
           <span>{product.name}</span>
@@ -1751,15 +1730,16 @@ const renderSubcatQuotaLabel = (item: PlanItemStatus, tg: PlanTargetStatus | und
   const renderItem = (item: PlanItemStatus, idx: number) => {
     const color = itemColor(idx);
     const fundTarget = item.targets.find(tg => tg.role === 'dividend_fund');
-    const includesFund = item.mode === 'dividend' && (fundTarget?.targetAmount ?? 0) > 0;
+    const partial = item.dividendGrids && item.quoteMissing && item.dynamicTargetValue > 0;
     const activePct = item.activePositionPercent ?? 0;
     const dynamicTargetVal = item.dynamicTargetValue;
     const reserveNeededVal = item.reserveNeededValue;
     const dynamicGap = item.dynamicGapValue; // + = need to buy, - = need to trim
     const actualRatioOfFull = item.targetValue > 0 ? (item.currentValue / item.targetValue) * 100 : 0;
     const tolerance = Math.max(100, item.targetValue * 0.015);
-    // Without a quote no ladder tier can be placed, so a gap is not a real trading cue.
-    const isAtTarget = !item.quoteMissing && Math.abs(dynamicGap) <= tolerance;
+    const actionMissing = item.quoteMissing || Boolean(item.actualMissing);
+    // Without a quote or reconciled holding valuation, a gap is not a real trading cue.
+    const isAtTarget = !actionMissing && Math.abs(dynamicGap) <= tolerance;
     const notes = item.plannedPurchases ?? '';
 
     const modeBadgeKey = item.mode === 'ladder'
@@ -1772,7 +1752,7 @@ const renderSubcatQuotaLabel = (item: PlanItemStatus, tg: PlanTargetStatus | und
 
     const statusPillClass = item.mode === 'stocks'
       ? 'plan-pill plan-pill-neutral'
-      : item.quoteMissing
+      : actionMissing
         ? 'plan-pill plan-pill-neutral'
         : isAtTarget
           ? 'plan-pill plan-pill-target'
@@ -1783,18 +1763,20 @@ const renderSubcatQuotaLabel = (item: PlanItemStatus, tg: PlanTargetStatus | und
     const statusPillText = item.mode === 'stocks'
       ? t('plan_pill_stock_count', { count: item.stockCards?.length ?? 0 })
       : item.quoteMissing
-        ? t('plan_pill_no_quote')
-        : item.mode === 'simple' || includesFund
-          ? isAtTarget
-            ? t('plan_pill_simple_on_target')
-            : dynamicGap > 0
-              ? t('plan_pill_simple_need_buy')
-              : t('plan_pill_simple_need_trim')
-          : isAtTarget
-            ? t('plan_pill_on_target', { pct: fmtPct(activePct) })
-            : dynamicGap > 0
-              ? t('plan_pill_need_buy', { pct: fmtPct(activePct) })
-              : t('plan_pill_need_trim', { pct: fmtPct(activePct) });
+        ? t(item.dividendGrids ? 'plan_div_pending' : 'plan_pill_no_quote')
+        : item.actualMissing
+          ? t('plan_actual_pending')
+          : item.mode === 'simple' || item.dividendGrids
+            ? isAtTarget
+              ? t('plan_pill_simple_on_target')
+              : dynamicGap > 0
+                ? t('plan_pill_simple_need_buy')
+                : t('plan_pill_simple_need_trim')
+            : isAtTarget
+              ? t('plan_pill_on_target', { pct: fmtPct(activePct) })
+              : dynamicGap > 0
+                ? t('plan_pill_need_buy', { pct: fmtPct(activePct) })
+                : t('plan_pill_need_trim', { pct: fmtPct(activePct) });
 
     const effectiveLadder = item.mode === 'dividend' && (!item.ladderConfig || item.ladderConfig.rows.length === 0)
       ? buildPresetLadderConfig('dividend_yield')
@@ -1869,7 +1851,7 @@ const renderSubcatQuotaLabel = (item: PlanItemStatus, tg: PlanTargetStatus | und
           <div className="plan-metric-label">
             {item.mode === 'simple'
               ? t('plan_simple_target_col', { pct: fmtPct(item.targetPercent) })
-              : item.quoteMissing ? t('plan_tier_pending') : t('plan_dynamic_target_col', { pct: fmtPct(activePct) })}
+              : partial ? t('plan_div_partial') : item.quoteMissing ? t('plan_tier_pending') : t('plan_dynamic_target_col', { pct: fmtPct(activePct) })}
           </div>
           <div className="plan-metric-label plan-metric-col-right">
             {t('plan_actual_full_ratio_col', {
@@ -1879,39 +1861,43 @@ const renderSubcatQuotaLabel = (item: PlanItemStatus, tg: PlanTargetStatus | und
 
           {/* Grid Row 2: Big Amounts (Locked on the exact same horizontal baseline!) */}
           <div className="plan-metric-val">
-            {item.quoteMissing ? '—' : masked(fmt(dynamicTargetVal))}
+            {item.quoteMissing && !partial ? '—' : masked(fmt(dynamicTargetVal))}
           </div>
           <div className="plan-metric-val plan-metric-col-right">
-            {masked(fmt(item.currentValue))}
+            {item.actualMissing && item.currentValue === 0 ? '—' : masked(fmt(item.currentValue))}
           </div>
 
           {/* Grid Row 3: Reserve & Action Diff Notes */}
           <div className="plan-metric-note">
             {item.mode === 'simple'
               ? t('plan_simple_scope_note', { pct: fmtPct(item.targetPercent) })
-              : item.quoteMissing ? t('plan_pill_no_quote') : t('plan_reserve_needed_note', { amount: masked(fmt(reserveNeededVal)) })}
+              : item.quoteMissing ? t(item.dividendGrids ? 'plan_div_reserve_pending' : 'plan_pill_no_quote') : t('plan_reserve_needed_note', { amount: masked(fmt(reserveNeededVal)) })}
           </div>
           <div
             className="plan-metric-note plan-metric-col-right"
             style={{
-              color: isAtTarget
-                ? 'var(--asset-color)'
-                : dynamicGap > 0
-                  ? 'var(--warning)'
-                  : 'var(--danger)',
+              color: actionMissing
+                ? 'var(--text-muted)'
+                : isAtTarget
+                  ? 'var(--asset-color)'
+                  : dynamicGap > 0
+                    ? 'var(--warning)'
+                    : 'var(--danger)',
             }}
           >
-            {item.quoteMissing ? '—' : isAtTarget
-              ? t('plan_diff_on_target', { amount: masked(fmt(Math.abs(dynamicGap))) })
-              : dynamicGap > 0
-                ? t('plan_diff_need_buy', { amount: masked(fmt(Math.abs(dynamicGap))) })
-                : t('plan_diff_need_trim', { amount: masked(fmt(Math.abs(dynamicGap))) })}
+            {item.quoteMissing ? '—' : item.actualMissing
+              ? t('plan_actual_pending')
+              : isAtTarget
+                ? t('plan_diff_on_target', { amount: masked(fmt(Math.abs(dynamicGap))) })
+                : dynamicGap > 0
+                  ? t('plan_diff_need_buy', { amount: masked(fmt(Math.abs(dynamicGap))) })
+                  : t('plan_diff_need_trim', { amount: masked(fmt(Math.abs(dynamicGap))) })}
           </div>
         </div>
 
-        {includesFund && fundTarget && (
+        {item.dividendGrids && (
           <div className="plan-reserve-sub">
-            {t('plan_div_fund_basis', { amount: masked(fmt(Math.min(item.targetValue, fundTarget.targetAmount))) })}
+            {t(item.quoteMissing ? 'plan_div_grid_pending' : 'plan_div_grid_basis')}
           </div>
         )}
 
@@ -2724,7 +2710,12 @@ const renderSubcatQuotaLabel = (item: PlanItemStatus, tg: PlanTargetStatus | und
                           key={k}
                           type="button"
                           className={`chip compact${formLadderKind === k ? ' active' : ''}`}
-                          onClick={() => setFormLadderKind(k)}
+                          onClick={() => {
+                            if (formLadderKind !== k) {
+                              setFormLadderKind(k);
+                              if (!formQuoteTouched) setFormCurrentQuote('');
+                            }
+                          }}
                         >
                           {t(`plan_ladder_kind_${k}`)}
                         </button>
@@ -2751,7 +2742,10 @@ const renderSubcatQuotaLabel = (item: PlanItemStatus, tg: PlanTargetStatus | und
                       step="any"
                       placeholder="5.30"
                       value={formCurrentQuote}
-                      onChange={e => setFormCurrentQuote(e.target.value)}
+                      onChange={e => {
+                        setFormCurrentQuote(e.target.value);
+                        setFormQuoteTouched(true);
+                      }}
                     />
                   </div>
                 </div>
@@ -3251,14 +3245,11 @@ const renderSubcatQuotaLabel = (item: PlanItemStatus, tg: PlanTargetStatus | und
               <button className="modal-close" aria-label={t('close')} onClick={() => setShowFundEdit(false)}>✕</button>
             </div>
             {settings && (() => {
-              const divItem = status.items.find(it => it.planMode === 'dividend');
-              const fundTg = divItem?.targets.find(tg => tg.role === 'dividend_fund');
-              const stockTg = divItem?.targets.find(tg => tg.role === 'dividend_stock');
-              const syncedFundBudgetMinor = fundTg
-                ? Math.round(fundTg.targetAmount * 100)
-                : (divItem && stockTg)
-                  ? Math.round(Math.max(0, divItem.targetValue - stockTg.targetAmount) * 100)
-                  : undefined;
+              const { fundBudgetMinor: syncedFundBudgetMinor } = resolveDividendSleeveBudgetsInCny(
+                status,
+                settings.primaryCurrency,
+                primaryToCnyRate,
+              );
               const baseFundPlan = settings.dividendFundPlan ?? defaultDividendFundPlan();
               return (
                 <DividendFundWorkbench
@@ -3273,7 +3264,7 @@ const renderSubcatQuotaLabel = (item: PlanItemStatus, tg: PlanTargetStatus | und
                     await syncDividendSleeves();
                     const latestSettings = await initializeSettings().catch(() => null);
                     if (latestSettings?.dividendFundPlan?.funds.length) {
-                      await refreshDividendFundMarketData(latestSettings.dividendFundPlan.funds, { force: true }).catch(() => {});
+                      await refreshDividendFundYields(latestSettings.dividendFundPlan.funds, { force: true }).catch(() => {});
                     }
                     await load(false);
                   }}

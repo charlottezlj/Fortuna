@@ -10,6 +10,8 @@ export interface DividendStockBoardRow {
   stock: DividendStock;
   plan: ClassicStockPlan;
   facts: ReturnType<typeof getClassicAdviceFacts>;
+  /** True when held shares cannot be resolved because an unpriced holding has a monetary split claim. */
+  shareAttributionPending?: boolean;
 }
 
 export interface DividendPlanBoard {
@@ -22,9 +24,15 @@ export interface DividendPlanBoard {
 
 /** Read-only overview of the dividend stock plan for the allocation plan page.
  * Shares the same saved grids, bases and pricing method as the workbench. */
-export async function loadDividendPlanBoard(): Promise<DividendPlanBoard> {
+export async function loadDividendPlanBoard(
+  sleeveBudgetMinor?: number,
+  linkedSharesOverride?: ReadonlyMap<string, number>,
+  asOf = dateInChina(),
+): Promise<DividendPlanBoard> {
   const workbench = await loadDividendWorkbenchReadOnly();
-  const asOf = dateInChina();
+  // Use the plan being displayed, even before its workbench settings sync.
+  const budgetMinor = sleeveBudgetMinor ?? workbench.budgetMinor;
+  const budgetConfigured = sleeveBudgetMinor !== undefined || workbench.budgetConfigured;
   const [pricingMethod, bases] = await Promise.all([
     loadDividendPricingMethod().catch(() => null),
     loadDividendGridBases(workbench.stocks.map(stock => stock.code), asOf)
@@ -38,10 +46,12 @@ export async function loadDividendPlanBoard(): Promise<DividendPlanBoard> {
         ? 2000
         : 1000;
   const sharesFor = (stock: DividendStock) =>
-    stock.shareMode === 'manual' ? stock.manualShares : workbench.positions.get(stock.code)?.shares ?? 0;
+    stock.shareMode === 'manual'
+      ? stock.manualShares
+      : (linkedSharesOverride ? (linkedSharesOverride.get(stock.code) ?? 0) : (workbench.positions.get(stock.code)?.shares ?? 0));
   const stocks = sortDividendStocks(workbench.stocks, sharesFor).map(stock => {
     const plan = buildClassicStockPlan(stock, {
-      totalBudgetMinor: workbench.budgetConfigured ? workbench.budgetMinor : undefined,
+      totalBudgetMinor: budgetConfigured ? budgetMinor : undefined,
       shares: sharesFor(stock),
       taxBps,
       asOf,
@@ -51,5 +61,5 @@ export async function loadDividendPlanBoard(): Promise<DividendPlanBoard> {
     });
     return { stock, plan, facts: getClassicAdviceFacts(plan, asOf) };
   });
-  return { stocks, taxBps, asOf, budgetMinor: workbench.budgetMinor, budgetConfigured: workbench.budgetConfigured };
+  return { stocks, taxBps, asOf, budgetMinor, budgetConfigured };
 }

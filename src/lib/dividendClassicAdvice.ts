@@ -7,7 +7,11 @@ type ClassicAdviceStatus = 'buy' | 'sell' | 'waiting' | 'paused' | 'no_budget' |
 export function getClassicAdviceFacts(plan: ClassicStockPlan, asOf: string, now = Date.now()) {
   const latestExDate = plan.base.latestExDate && plan.base.latestExDate <= asOf ? plan.base.latestExDate : undefined;
   const quoteCurrent = plan.quoteSource === 'live' && !!plan.quoteDate && dividendQuoteUsability({
-    quote: { date: plan.quoteDate, priceMinor: plan.quotePriceMinor },
+    quote: {
+      date: plan.quoteDate,
+      priceMinor: plan.quotePriceMinor,
+      ...(plan.quoteFetchedAt !== undefined ? { fetchedAt: plan.quoteFetchedAt } : {}),
+    },
     latestExDate, asOf, now,
   }).status === 'current';
   const action = plan.todayAction;

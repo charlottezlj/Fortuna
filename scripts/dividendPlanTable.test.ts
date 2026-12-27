@@ -168,3 +168,44 @@ test('inline stock grid draft updates price from yield when not manually overrid
   });
   assert.deepEqual(missingBasisNoPrice, { ok: false, errorKey: 'plan_grid_price_required' });
 });
+
+test('stock targets use the deepest cumulative buy amount once and the value left after a sale', async () => {
+  const { getClassicAdviceFacts } = await import('../src/lib/dividendClassicAdvice.ts');
+  const { stockGridTargetMinor } = await import('../src/lib/dividendPlanTargets.ts');
+  const asOf = '2026-11-17';
+  const now = Date.parse(asOf + 'T16:00:00+08:00');
+  function grid(priceMinor: number, manualShares: number, buyPaused = false) {
+    const plan = buildClassicStockPlan({
+      code: '000001', name: 'Test', group: 'core', weightBps: 10000, lotSize: 100,
+      shareMode: 'manual', manualShares, buyPaused, quote: { priceMinor, date: asOf + ' 15:00' },
+    }, { totalBudgetMinor: 1000001, asOf, basis: basis() });
+    return { plan, facts: getClassicAdviceFacts(plan, asOf, now) };
+  }
+  const buy = grid(3100, 0);
+  assert.equal(buy.facts.touchedBuyLevel, 2);
+  assert.equal(stockGridTargetMinor(buy, 1), 500001);
+  assert.equal(buildDividendStockTableModel(buy.plan, buy.facts.status).buyRows[1].amountMajor, 5000.01);
+  assert.equal(stockGridTargetMinor(grid(3100, 200), 1), 500001);
+  assert.equal(stockGridTargetMinor(grid(3100, 100, true), 1), 310000);
+  assert.equal(stockGridTargetMinor(grid(3400, 0), 1), 0);
+  assert.equal(stockGridTargetMinor(grid(3400, 100), 1), 340000);
+  const sell = grid(4100, 400);
+  assert.equal(sell.facts.status, 'sell');
+  assert.equal(sell.facts.shares, 200);
+  assert.equal(stockGridTargetMinor(sell, 1), 820000);
+  assert.equal(stockGridTargetMinor(sell, undefined), null);
+  assert.equal(stockGridTargetMinor(grid(4600, 400), 1), 0);
+
+  function linkedGrid(priceMinor: number, shares: number, buyPaused = false) {
+    const plan = buildClassicStockPlan({
+      code: '000001', name: 'Test', group: 'core', weightBps: 10000, lotSize: 100,
+      shareMode: 'linked', manualShares: 0, buyPaused, quote: { priceMinor, date: asOf + ' 15:00' },
+    }, { totalBudgetMinor: 1000001, shares, asOf, basis: basis() });
+    return { plan, facts: getClassicAdviceFacts(plan, asOf, now) };
+  }
+  // Linked stock with stale ledger price (¥20/sh -> 800,000 minor for 400 sh) vs live quote:
+  // Waiting keeps 0 gap; selling 200 of 400 shares reduces target to 400,000 minor (-400,000 gap, never positive).
+  assert.equal(stockGridTargetMinor(linkedGrid(3400, 400), 1, 800000), 800000);
+  assert.equal(stockGridTargetMinor(linkedGrid(4100, 400), 1, 800000), 400000);
+  assert.equal(stockGridTargetMinor(linkedGrid(3400, 400), 1, null), null);
+});

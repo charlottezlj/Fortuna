@@ -21,7 +21,7 @@ import {
   type HoldingPositionAnalysis,
 } from './holdingPosition.ts';
 import { getHoldingMode } from './productPortfolio.ts';
-import { minorToMajor } from './allocationPlan.ts';
+import { exactDecimalProduct, majorToMinor, minorToMajor, resolvePlanChildTargetMetrics } from './allocationPlan.ts';
 import { getHoldingContractMultiplier, resolveUsOptionContract, toUsOptionSymbol } from './usOption.ts';
 import { isAccountHidden, isAccountIncludedInTotals } from './accountPreferences.ts';
 import { calculatePortfolioCash } from './portfolioCash.ts';
@@ -133,7 +133,7 @@ export function buildPortableSnapshot(input: PortableSnapshotInput) {
         : analyzeHoldingPosition(holdingTransactions, multiplier, resolveHoldingFeeTerms(holding, snapshotFeeSettings, account.category));
       if (analysis) analysisByHoldingId.set(holding.id, analysis);
       const position = analysis ? analysis.position : computeBalanceHoldingPosition(holdingTransactions);
-      const marketValue = mode === 'balance' ? position.shares : position.shares * multiplier * (holding.lastPrice || 0);
+      const marketValue = mode === 'balance' ? position.shares : exactDecimalProduct(position.shares, multiplier, holding.lastPrice || 0);
       const pnl = computeHoldingPnl(position, marketValue);
       const status = position.shares > 1e-9 ? 'active' as const : 'closed' as const;
       if (status === 'active' && !holding.priceDate) {
@@ -364,70 +364,144 @@ export function buildPortableSnapshot(input: PortableSnapshotInput) {
     knownBase: round(input.planStatus.base),
     targetTotal: input.planStatus.targetTotal == null ? null : round(input.planStatus.targetTotal),
     targetPercentSum: round(input.planStatus.targetPercentSum),
+    liquidReservePoolValue: allocationValuationComplete && input.planStatus.liquidReservePoolValue != null
+      ? round(input.planStatus.liquidReservePoolValue)
+      : null,
+    totalReserveNeededValue: allocationTargetValuesComplete && input.planStatus.totalReserveNeededValue != null
+      ? round(input.planStatus.totalReserveNeededValue)
+      : null,
     onTrackTolerancePrimary: allocationTolerance,
-    items: input.planStatus.items.map(item => ({
-      id: item.id,
-      name: item.name,
-      scopes: item.categories,
-      plannedPurchases: item.plannedPurchases ?? '',
-      targetPercent: round(item.targetPercent),
-      currentPercent: allocationValuationComplete ? round(item.currentPercent) : null,
-      knownCurrentPercent: round(item.currentPercent),
-      targetValue: allocationTargetValuesComplete ? round(item.targetValue) : null,
-      currentValue: allocationValuationComplete ? round(item.currentValue) : null,
-      knownCurrentValue: round(item.currentValue),
-      gapValue: allocationValuationComplete && allocationTargetValuesComplete ? round(item.gapValue) : null,
-      gapPercent: allocationValuationComplete ? round(item.gapPercent) : null,
-      action: allocationValuationComplete && allocationTargetValuesComplete
-        ? allocationAction(item.gapValue, allocationTolerance)
-        : null,
-      resourceAllocations: (item.allocations ?? []).map(allocation => ({
-        refKey: allocation.refKey,
-        mode: allocation.amountMinor === undefined ? 'remainder' : 'amount',
-        amountMinor: allocation.amountMinor ?? null,
-        amount: minorToMajor(allocation.amountMinor) ?? null,
-      })),
-      targets: item.targets.map(target => {
-        const tolerance = target.targetAmount * 0.01;
-        return {
-          id: target.id,
-          label: target.name,
-          refKey: target.refKeys.length === 1 ? target.refKeys[0] : null,
-          refKeys: target.refKeys,
-          currency: target.currency,
-          targetPercent: round(target.targetPercent),
-          targetAmount: allocationTargetValuesComplete ? round(target.targetAmount) : null,
-          currentValue: allocationValuationComplete ? round(target.currentValue) : null,
-          knownCurrentValue: round(target.currentValue),
-          gapValue: allocationValuationComplete && allocationTargetValuesComplete ? round(target.gapValue) : null,
-          action: allocationValuationComplete && allocationTargetValuesComplete
-            ? allocationAction(target.gapValue, tolerance)
-            : null,
-          resourceAllocations: (target.allocations ?? []).map(allocation => ({
-            refKey: allocation.refKey,
-            mode: allocation.amountMinor === undefined ? 'remainder' : 'amount',
-            amountMinor: allocation.amountMinor ?? null,
-            amount: minorToMajor(allocation.amountMinor) ?? null,
-          })),
-          linkedProducts: target.linkedProducts.map(product => ({
-            refKey: product.refKey,
-            name: product.name,
-            kind: product.kind,
-            accountId: product.accountId,
-            currency: product.currency,
-            currentValue: round(product.currentValue),
-            primaryValue: allocationValuationComplete ? round(product.primaryValue) : null,
-            knownPrimaryValue: round(product.primaryValue),
-            sourceCurrentValue: round(product.sourceCurrentValue),
-            sourcePrimaryValue: allocationValuationComplete ? round(product.sourcePrimaryValue) : null,
-            knownSourcePrimaryValue: round(product.sourcePrimaryValue),
-            requestedValue: product.requestedValue == null ? null : round(product.requestedValue),
-            usesRemainder: product.usesRemainder,
-            overAllocated: product.overAllocated,
-          })),
-        };
-      }),
-    })),
+    items: input.planStatus.items.map(item => {
+      const planMode = item.mode ?? item.planMode ?? (item.ladderConfig ? 'ladder' : item.stockCards?.length ? 'stocks' : 'simple');
+      const quoteMissing = Boolean(item.quoteMissing);
+      const itemActualMissing = Boolean(item.actualMissing);
+      const rawCurrentTarget = typeof item.dynamicTargetValue === 'number' ? item.dynamicTargetValue : item.targetValue;
+      const hasKnownItemCurrentTarget = !quoteMissing
+        || Boolean(item.dividendGrids)
+        || item.targets.some(target => Boolean(target.gridSubtotal));
+      const rawReserveNeeded = quoteMissing
+        ? null
+        : typeof item.reserveNeededValue === 'number'
+          ? item.reserveNeededValue
+          : 0;
+      const rawActivePercent = quoteMissing
+        ? null
+        : item.activePositionPercent !== undefined
+          ? item.activePositionPercent
+          : planMode === 'simple'
+            ? 100
+            : null;
+      const itemActualMinor = item.currentMinor ?? majorToMinor(item.currentValue);
+      const rawCurrentGap = quoteMissing || itemActualMissing
+        ? null
+        : (majorToMinor(rawCurrentTarget) - itemActualMinor) / 100;
+      const fullQuotaGapValue = allocationValuationComplete && allocationTargetValuesComplete && !itemActualMissing
+        ? round(item.gapValue)
+        : null;
+      const currentGapValue = allocationValuationComplete && allocationTargetValuesComplete && rawCurrentGap != null
+        ? round(rawCurrentGap)
+        : null;
+      return {
+        id: item.id,
+        name: item.name,
+        planMode,
+        quoteMissing,
+        actualMissing: itemActualMissing,
+        scopes: item.categories,
+        plannedPurchases: item.plannedPurchases ?? '',
+        targetPercent: round(item.targetPercent),
+        activePositionPercent: allocationTargetValuesComplete && rawActivePercent != null ? round(rawActivePercent) : null,
+        currentPercent: allocationValuationComplete && !itemActualMissing ? round(item.currentPercent) : null,
+        knownCurrentPercent: round(item.currentPercent),
+        targetValue: allocationTargetValuesComplete ? round(item.targetValue) : null,
+        currentTargetValue: allocationTargetValuesComplete && !quoteMissing ? round(rawCurrentTarget) : null,
+        knownCurrentTargetValue: allocationTargetValuesComplete && hasKnownItemCurrentTarget
+          ? round(rawCurrentTarget)
+          : null,
+        reserveNeededValue: allocationTargetValuesComplete && rawReserveNeeded != null ? round(rawReserveNeeded) : null,
+        currentValue: allocationValuationComplete && !itemActualMissing ? round(item.currentValue) : null,
+        knownCurrentValue: round(item.currentValue),
+        gapValue: currentGapValue,
+        currentGapValue,
+        fullQuotaGapValue,
+        gapPercent: allocationValuationComplete && !itemActualMissing ? round(item.gapPercent) : null,
+        action: currentGapValue != null
+          ? allocationAction(currentGapValue, allocationTolerance)
+          : null,
+        resourceAllocations: (item.allocations ?? []).map(allocation => ({
+          refKey: allocation.refKey,
+          mode: allocation.amountMinor === undefined ? 'remainder' : 'amount',
+          amountMinor: allocation.amountMinor ?? null,
+          amount: minorToMajor(allocation.amountMinor) ?? null,
+        })),
+        targets: item.targets.map(target => {
+          const gridSubtotal = target.gridSubtotal;
+          const targetActualMissing = Boolean(target.actualMissing || gridSubtotal?.actualMissing);
+          const {
+            gridPending,
+            hasKnownCurrentTarget,
+            currentTargetAmount: rawTargetCurrentAmount,
+            currentGapValue: rawTargetCurrentGap,
+          } = resolvePlanChildTargetMetrics(
+            { ...item, mode: planMode, quoteMissing, actualMissing: itemActualMissing, hasDividendGrids: Boolean(item.dividendGrids) },
+            target,
+          );
+          const targetFullQuotaGap = allocationValuationComplete && allocationTargetValuesComplete && !targetActualMissing
+            ? round(target.gapValue)
+            : null;
+          const targetCurrentGap = allocationValuationComplete && allocationTargetValuesComplete && rawTargetCurrentGap != null
+            ? round(rawTargetCurrentGap)
+            : null;
+          const tolerance = (!gridPending ? rawTargetCurrentAmount : target.targetAmount) * 0.01;
+          return {
+            id: target.id,
+            label: target.name,
+            role: target.role ?? null,
+            gridPending,
+            actualMissing: targetActualMissing,
+            refKey: target.refKeys.length === 1 ? target.refKeys[0] : null,
+            refKeys: target.refKeys,
+            currency: target.currency,
+            targetPercent: round(target.targetPercent),
+            targetAmount: allocationTargetValuesComplete ? round(target.targetAmount) : null,
+            currentTargetAmount: allocationTargetValuesComplete && !gridPending ? round(rawTargetCurrentAmount) : null,
+            knownCurrentTargetAmount: allocationTargetValuesComplete && hasKnownCurrentTarget
+              ? round(rawTargetCurrentAmount)
+              : null,
+            currentValue: allocationValuationComplete && !targetActualMissing ? round(target.currentValue) : null,
+            knownCurrentValue: round(target.currentValue),
+            gapValue: targetCurrentGap,
+            currentGapValue: targetCurrentGap,
+            fullQuotaGapValue: targetFullQuotaGap,
+            action: targetCurrentGap != null
+              ? allocationAction(targetCurrentGap, tolerance)
+              : null,
+            resourceAllocations: (target.allocations ?? []).map(allocation => ({
+              refKey: allocation.refKey,
+              mode: allocation.amountMinor === undefined ? 'remainder' : 'amount',
+              amountMinor: allocation.amountMinor ?? null,
+              amount: minorToMajor(allocation.amountMinor) ?? null,
+            })),
+            linkedProducts: target.linkedProducts.map(product => ({
+              refKey: product.refKey,
+              name: product.name,
+              kind: product.kind,
+              accountId: product.accountId,
+              currency: product.currency,
+              currentValue: round(product.currentValue),
+              primaryValue: allocationValuationComplete ? round(product.primaryValue) : null,
+              knownPrimaryValue: round(product.primaryValue),
+              sourceCurrentValue: round(product.sourceCurrentValue),
+              sourcePrimaryValue: allocationValuationComplete ? round(product.sourcePrimaryValue) : null,
+              knownSourcePrimaryValue: round(product.sourcePrimaryValue),
+              requestedValue: product.requestedValue == null ? null : round(product.requestedValue),
+              usesRemainder: product.usesRemainder,
+              overAllocated: product.overAllocated,
+            })),
+          };
+        }),
+      };
+    }),
     allocationWarnings: input.planStatus.allocationWarnings,
     unplanned: input.planStatus.unplanned.map(entry => ({
       category: entry.category,
