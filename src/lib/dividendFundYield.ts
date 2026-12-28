@@ -64,6 +64,8 @@ export interface DividendFundMarketCacheEntry {
   payout?: DividendFundPayoutSummary;
   anchorSnapshot?: DividendFundGridAnchor;
   updateNotice?: DividendFundGridUpdateNotice;
+  navFailedAt?: number;
+  indexYieldFailedAt?: number;
   fetchedAt: number;
 }
 

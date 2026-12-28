@@ -1,3 +1,4 @@
+import { stockBuyTargetMinor } from './dividendPlanTargets.ts';
 import {
   CLASSIC_BUY_YIELD_LADDER,
   CLASSIC_SELL_YIELD_LADDER,
@@ -51,7 +52,6 @@ export function buildDividendStockTableModel(
   plan: ClassicStockPlan,
   activeStatus: 'buy' | 'sell' | string,
 ): DividendStockTableModel {
-  const budgetMajor = plan.budgetMinor !== undefined ? plan.budgetMinor / 100 : undefined;
   const hasHolding = plan.shares > 0;
 
   const mapRow = (side: 'buy' | 'sell') => (row: ClassicGridTierRow): DividendStockTableRow => {
@@ -60,7 +60,7 @@ export function buildDividendStockTableModel(
     const priceText = row.priceMinor > 0 ? `${prefix}¥${(row.priceMinor / 100).toFixed(2)}` : '—';
     const belowLot = side === 'sell' && hasHolding && row.sellShares === 0;
     const amountMajor = side === 'buy'
-      ? (budgetMajor !== undefined ? (budgetMajor * row.cumulativePortionBps) / 10000 : undefined)
+      ? (plan.budgetMinor !== undefined ? stockBuyTargetMinor(plan.budgetMinor, row) / 100 : undefined)
       : (hasHolding && row.sellShares !== undefined && row.sellShares > 0 && row.priceMinor > 0
         ? (row.sellShares * row.priceMinor) / 100
         : undefined);

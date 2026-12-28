@@ -137,7 +137,7 @@ test('snapshot focus labels are optional and only accept active accounts', () =>
   );
 });
 
-test('automatic snapshot v11 exports all active accounts and marks optional focus accounts', () => {
+test('automatic snapshot v12 exports all active accounts and marks optional focus accounts', () => {
   const snapshot = buildAutomaticSnapshot({
     accounts: [focusAccount, reserveAccount, archivedAccount],
     records,
@@ -150,7 +150,7 @@ test('automatic snapshot v11 exports all active accounts and marks optional focu
     trigger: 'test',
   });
 
-  assert.equal(snapshot.schemaVersion, 11);
+  assert.equal(snapshot.schemaVersion, 12);
   assert.equal(snapshot.accountCount, 2);
   assert.equal(snapshot.focusAccountCount, 1);
   assert.deepEqual(snapshot.totals, {
@@ -401,4 +401,371 @@ test('automatic snapshot includes independent monitor plans after the tracked ho
   const snapshot = buildAutomaticSnapshot({ accounts: [], records: [], holdings: [], transactions: [], exchangeRates: [],
     planStatus: emptyPlanStatus(0), settings: { primaryCurrency: 'CNY' }, priceMonitors: [monitor] });
   assert.deepEqual(snapshot.priceMonitors, [monitor]);
+});
+
+test('automatic snapshot exports active grid targets, current gaps and reserves while preserving full strategic quotas', () => {
+  const dividendPlanStatus: PlanStatus = {
+    totalAssets: 3_300_000,
+    base: 3_300_000,
+    targetTotal: 3_300_000,
+    targetPercentSum: 10.5,
+    liquidReservePoolValue: 500_000,
+    totalReserveNeededValue: 294_525,
+    allocationWarnings: [],
+    unavailableValuationCount: 0,
+    unplanned: [],
+    equityAccounts: [],
+    items: [
+      {
+        id: 'plan-dividend',
+        name: '红利',
+        planMode: 'dividend',
+        mode: 'dividend',
+        targetPercent: 10.5,
+        categories: [],
+        sortOrder: 0,
+        createdAt: 1,
+        currentValue: 10_000,
+        currentPercent: 10_000 / 3_300_000 * 100,
+        targetValue: 346_500,
+        gapValue: 336_500,
+        gapPercent: 10.5 - (10_000 / 3_300_000 * 100),
+        activePositionPercent: 15,
+        dynamicTargetPercent: 15,
+        dynamicTargetValue: 51_975,
+        reserveNeededValue: 294_525,
+        dynamicGapValue: 41_975,
+        resolvedLadder: null,
+        quoteMissing: false,
+        targets: [
+          {
+            id: 'tg-fund',
+            planItemId: 'plan-dividend',
+            role: 'dividend_fund',
+            label: '红利基金',
+            name: '红利基金',
+            refKeys: [],
+            currency: 'CNY',
+            targetPercent: 7.5,
+            targetAmount: 247_500,
+            currentValue: 10_000,
+            gapValue: 237_500,
+            gridSubtotal: { targetMinor: 5_197_500, pending: false },
+            linkedProducts: [
+              {
+                refKey: 'h:fund-1',
+                name: '红利低波ETF',
+                kind: 'holding',
+                accountId: focusAccount.id,
+                currency: 'CNY',
+                currentValue: 10_000,
+                primaryValue: 10_000,
+                sourceCurrentValue: 10_000,
+                sourcePrimaryValue: 10_000,
+                usesRemainder: true,
+                overAllocated: false,
+              },
+            ],
+            sortOrder: 0,
+            createdAt: 2,
+          },
+          {
+            id: 'tg-stock',
+            planItemId: 'plan-dividend',
+            role: 'dividend_stock',
+            label: '红利股',
+            name: '红利股',
+            refKeys: [],
+            currency: 'CNY',
+            targetPercent: 3,
+            targetAmount: 99_000,
+            currentValue: 0,
+            gapValue: 99_000,
+            gridSubtotal: { targetMinor: 0, pending: false },
+            linkedProducts: [],
+            sortOrder: 1,
+            createdAt: 3,
+          },
+        ],
+        targetPercentSum: 10.5,
+        candidates: [],
+      },
+      {
+        id: 'plan-pending',
+        name: '待定网格',
+        planMode: 'dividend',
+        mode: 'dividend',
+        targetPercent: 5,
+        categories: [],
+        sortOrder: 1,
+        createdAt: 4,
+        currentValue: 10_000,
+        currentPercent: 10_000 / 3_300_000 * 100,
+        targetValue: 165_000,
+        gapValue: 155_000,
+        gapPercent: 5 - (10_000 / 3_300_000 * 100),
+        activePositionPercent: null,
+        dynamicTargetValue: 36_000,
+        reserveNeededValue: 0,
+        dynamicGapValue: 0,
+        resolvedLadder: null,
+        quoteMissing: true,
+        targets: [
+          {
+            id: 'tg-pending-stock',
+            planItemId: 'plan-pending',
+            role: 'dividend_stock',
+            label: '红利股',
+            name: '红利股',
+            refKeys: [],
+            currency: 'CNY',
+            targetPercent: 5,
+            targetAmount: 165_000,
+            currentValue: 10_000,
+            gapValue: 155_000,
+            gridSubtotal: { targetMinor: 3_600_000, pending: true },
+            linkedProducts: [],
+            sortOrder: 0,
+            createdAt: 5,
+          },
+        ],
+        targetPercentSum: 5,
+        candidates: [],
+      },
+    ],
+  };
+
+  const snapshot = buildAutomaticSnapshot({
+    accounts: [focusAccount],
+    records,
+    holdings: [holding],
+    transactions,
+    exchangeRates: [],
+    planStatus: dividendPlanStatus,
+    settings: { primaryCurrency: 'CNY' },
+  });
+
+  assert.equal(snapshot.allocationPlan.liquidReservePoolValue, 500_000);
+  assert.equal(snapshot.allocationPlan.totalReserveNeededValue, 294_525);
+
+  const divItem = snapshot.allocationPlan.items[0];
+  assert.equal(divItem.planMode, 'dividend');
+  assert.equal(divItem.quoteMissing, false);
+  assert.equal(divItem.targetValue, 346_500);
+  assert.equal(divItem.activePositionPercent, 15);
+  assert.equal(divItem.currentTargetValue, 51_975);
+  assert.equal(divItem.knownCurrentTargetValue, 51_975);
+  assert.equal(divItem.reserveNeededValue, 294_525);
+  assert.equal(divItem.currentValue, 10_000);
+  assert.equal(divItem.gapValue, 41_975);
+  assert.equal(divItem.currentGapValue, 41_975);
+  assert.equal(divItem.fullQuotaGapValue, 336_500);
+  assert.equal(divItem.action, 'increase');
+
+  const fundTg = divItem.targets[0];
+  assert.equal(fundTg.role, 'dividend_fund');
+  assert.equal(fundTg.gridPending, false);
+  assert.equal(fundTg.targetAmount, 247_500);
+  assert.equal(fundTg.currentTargetAmount, 51_975);
+  assert.equal(fundTg.currentValue, 10_000);
+  assert.equal(fundTg.gapValue, 41_975);
+  assert.equal(fundTg.currentGapValue, 41_975);
+  assert.equal(fundTg.fullQuotaGapValue, 237_500);
+  assert.equal(fundTg.action, 'increase');
+  assert.equal(fundTg.linkedProducts[0]?.name, '红利低波ETF');
+
+  const stockTg = divItem.targets[1];
+  assert.equal(stockTg.role, 'dividend_stock');
+  assert.equal(stockTg.currentTargetAmount, 0);
+  assert.equal(stockTg.gapValue, 0);
+  assert.equal(stockTg.fullQuotaGapValue, 99_000);
+  assert.equal(stockTg.action, 'on_track');
+
+  const pendingItem = snapshot.allocationPlan.items[1];
+  assert.equal(pendingItem.quoteMissing, true);
+  assert.equal(pendingItem.currentTargetValue, null);
+  assert.equal(pendingItem.knownCurrentTargetValue, 36_000);
+  assert.equal(pendingItem.reserveNeededValue, null);
+  assert.equal(pendingItem.gapValue, null);
+  assert.equal(pendingItem.currentGapValue, null);
+  assert.equal(pendingItem.fullQuotaGapValue, 155_000);
+  assert.equal(pendingItem.action, null);
+  assert.equal(pendingItem.targets[0].gridPending, true);
+  assert.equal(pendingItem.targets[0].currentTargetAmount, null);
+  assert.equal(pendingItem.targets[0].knownCurrentTargetAmount, 36_000);
+  assert.equal(pendingItem.targets[0].gapValue, null);
+  assert.equal(pendingItem.targets[0].action, null);
+
+  // Regular price ladder at 0% active tier scales child currentTargetAmount to 0 while preserving targetAmount & fullQuotaGapValue.
+  const zeroLadderStatus: PlanStatus = {
+    totalAssets: 100_000,
+    base: 100_000,
+    targetPercentSum: 20,
+    allocationWarnings: [],
+    unavailableValuationCount: 0,
+    unplanned: [],
+    equityAccounts: [],
+    items: [
+      {
+        id: 'ladder-zero',
+        name: '黄金阶梯',
+        planMode: 'ladder',
+        mode: 'ladder',
+        targetPercent: 20,
+        categories: [],
+        sortOrder: 0,
+        createdAt: 1,
+        currentValue: 0,
+        currentPercent: 0,
+        targetValue: 20_000,
+        gapValue: 20_000,
+        gapPercent: 20,
+        activePositionPercent: 0,
+        dynamicTargetPercent: 0,
+        dynamicTargetValue: 0,
+        reserveNeededValue: 20_000,
+        dynamicGapValue: 0,
+        resolvedLadder: {
+          quote: 8.5,
+          activeIndex: 1,
+          activeRow: { id: 'r2', triggerValue: 8.0, positionPercent: 0 },
+          sortedRows: [
+            { id: 'r1', triggerValue: 5.0, positionPercent: 50 },
+            { id: 'r2', triggerValue: 8.0, positionPercent: 0 },
+          ],
+        },
+        quoteMissing: false,
+        targets: [
+          {
+            id: 'ladder-child',
+            planItemId: 'ladder-zero',
+            label: '黄金ETF子仓',
+            name: '黄金ETF子仓',
+            refKeys: [],
+            currency: 'CNY',
+            targetPercent: 20,
+            targetAmount: 20_000,
+            currentValue: 0,
+            gapValue: 20_000,
+            linkedProducts: [],
+            sortOrder: 0,
+            createdAt: 2,
+          },
+        ],
+        targetPercentSum: 20,
+        candidates: [],
+      },
+    ],
+  };
+  const zeroLadderSnap = buildAutomaticSnapshot({
+    accounts: [],
+    records: [],
+    holdings: [],
+    transactions: [],
+    exchangeRates: [],
+    planStatus: zeroLadderStatus,
+    settings: { primaryCurrency: 'CNY' },
+  });
+  const snapLadderParent = zeroLadderSnap.allocationPlan.items[0];
+  const snapLadderChild = snapLadderParent.targets[0];
+  assert.equal(snapLadderParent.currentTargetValue, 0);
+  assert.equal(snapLadderParent.gapValue, 0);
+  assert.equal(snapLadderParent.action, 'on_track');
+  assert.equal(snapLadderChild.targetAmount, 20_000);
+  assert.equal(snapLadderChild.fullQuotaGapValue, 20_000);
+  assert.equal(snapLadderChild.currentTargetAmount, 0);
+  assert.equal(snapLadderChild.currentGapValue, 0);
+  assert.equal(snapLadderChild.gapValue, 0);
+  assert.equal(snapLadderChild.action, 'on_track');
+
+  // Unresolved ordinary ladder exports null knownCurrentTargetValue, and simple parent/child reconcile at half-cent actuals.
+  const unresolvedAndHalfCentStatus: PlanStatus = {
+    totalAssets: 4_000,
+    base: 4_000,
+    targetPercentSum: 100,
+    allocationWarnings: [],
+    unavailableValuationCount: 0,
+    unplanned: [],
+    equityAccounts: [],
+    items: [
+      {
+        id: 'unresolved-ladder',
+        name: '未定价阶梯',
+        planMode: 'ladder',
+        mode: 'ladder',
+        targetPercent: 75,
+        categories: [],
+        sortOrder: 0,
+        createdAt: 1,
+        currentValue: 0,
+        currentPercent: 0,
+        targetValue: 3_000,
+        gapValue: 3_000,
+        gapPercent: 75,
+        activePositionPercent: null,
+        dynamicTargetValue: 3_000,
+        reserveNeededValue: 0,
+        dynamicGapValue: 0,
+        resolvedLadder: null,
+        quoteMissing: true,
+        targets: [],
+        targetPercentSum: 0,
+        candidates: [],
+      },
+      {
+        id: 'simple-half-cent',
+        name: '基础半厘',
+        planMode: 'simple',
+        mode: 'simple',
+        targetPercent: 25,
+        categories: [],
+        sortOrder: 1,
+        createdAt: 2,
+        currentValue: 101.505,
+        currentPercent: 101.505 / 4_000 * 100,
+        targetValue: 1_000,
+        gapValue: 1_000 - 101.505,
+        gapPercent: 25 - (101.505 / 4_000 * 100),
+        activePositionPercent: 100,
+        dynamicTargetPercent: 100,
+        dynamicTargetValue: 1_000,
+        reserveNeededValue: 0,
+        dynamicGapValue: 898.49,
+        resolvedLadder: null,
+        quoteMissing: false,
+        targets: [
+          {
+            id: 'simple-half-cent-child',
+            planItemId: 'simple-half-cent',
+            label: '唯一子仓',
+            name: '唯一子仓',
+            refKeys: [],
+            currency: 'CNY',
+            targetPercent: 25,
+            targetAmount: 1_000,
+            currentValue: 101.505,
+            gapValue: 1_000 - 101.505,
+            linkedProducts: [],
+            sortOrder: 0,
+            createdAt: 3,
+          },
+        ],
+        targetPercentSum: 25,
+        candidates: [],
+      },
+    ],
+  };
+  const edgeSnap = buildAutomaticSnapshot({
+    accounts: [],
+    records: [],
+    holdings: [],
+    transactions: [],
+    exchangeRates: [],
+    planStatus: unresolvedAndHalfCentStatus,
+    settings: { primaryCurrency: 'CNY' },
+  });
+  assert.equal(edgeSnap.allocationPlan.items[0].currentTargetValue, null);
+  assert.equal(edgeSnap.allocationPlan.items[0].knownCurrentTargetValue, null);
+  assert.equal(edgeSnap.allocationPlan.items[1].gapValue, 898.49);
+  assert.equal(edgeSnap.allocationPlan.items[1].targets[0].gapValue, 898.49);
 });

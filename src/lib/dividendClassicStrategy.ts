@@ -97,6 +97,7 @@ export interface ClassicStockPlan {
   quotePriceMinor?: number;
   quoteChangePercent?: number;
   quoteDate?: string;
+  quoteFetchedAt?: number;
   quoteSource: ClassicQuoteSource;
   currentGrossYieldBps?: number;
   currentNetYieldBps?: number;
@@ -243,11 +244,13 @@ export function buildClassicStockPlan(
 
   let quotePriceMinor: number | undefined;
   let quoteDate: string | undefined;
+  let quoteFetchedAt: number | undefined;
   let quoteChangePercent: number | undefined;
   let quoteSource: ClassicQuoteSource = 'missing';
   if (stock.quote && Number.isSafeInteger(stock.quote.priceMinor) && stock.quote.priceMinor > 0) {
     quotePriceMinor = stock.quote.priceMinor;
     quoteDate = stock.quote.date;
+    quoteFetchedAt = stock.quote.fetchedAt;
     quoteChangePercent = stock.quote.changePercent;
     const age = quoteDate ? daysBetween(asOf, quoteDate.slice(0, 10)) : 0;
     quoteSource = age <= 10 && stock.quoteFailedAt === undefined ? 'live' : 'cached';
@@ -593,6 +596,7 @@ export function buildClassicStockPlan(
     quotePriceMinor,
     quoteChangePercent,
     quoteDate,
+    ...(quoteFetchedAt !== undefined ? { quoteFetchedAt } : {}),
     quoteSource,
     currentGrossYieldBps,
     currentNetYieldBps,

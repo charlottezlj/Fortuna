@@ -1,9 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildFundGrids,
+  collectConfiguredDividendCodes,
+  matchDividendSleeveResource,
+  normalizeAttributedShares,
+  normalizeDividendFundCode,
+  reconcileRoundedMinors,
+} from '../src/lib/dividendPlanTargets.ts';
+import {
+  buildPlanLadderConfigFromDraft,
   buildPresetLadderConfig,
   computeFundingWaterfall,
   computePlanDynamicMetrics,
+  exactDecimalProduct,
+  exactDecimalSum,
   getTargetRefKeys,
   majorToMinor,
   parseEditableLadderRows,
@@ -295,18 +306,25 @@ test('parseEditableLadderRows and syncEditableLadderLabel keep inline grid edits
   assert.deepEqual(overPct, { ok: false, error: 'invalid_row' });
 });
 
-test('dividend targets account for holdings, cap fund budgets, and avoid unpriced tier signals', () => {
+test('dividend grid totals account for holdings, expose overallocations, and avoid partial trade signals', () => {
   const item = { targetValue: 1000, currentValue: 250, planMode: 'dividend' as const,
     ladderConfig: { kind: 'yield' as const, rows: [{ id: 'a', triggerValue: 4, positionPercent: 0 }] } };
-  const partial = computePlanDynamicMetrics(item, { dividendFundMinor: 60000, overrideQuote: 4 });
+  const partial = computePlanDynamicMetrics(item, { dividendGrid: { targetMinor: 60000, pending: false }, overrideQuote: 4 });
   assert.equal(partial.dynamicTargetValue, 600);
   assert.equal(partial.dynamicGapValue, 350);
   assert.equal(partial.reserveNeededValue, 400);
-  assert.equal(computePlanDynamicMetrics(item, { dividendFundMinor: 60000 }).quoteMissing, true);
-  const capped = computePlanDynamicMetrics(item, { dividendFundMinor: 120000 });
-  assert.equal(capped.quoteMissing, false);
-  assert.equal(capped.dynamicTargetValue, 1000);
-  assert.equal(capped.reserveNeededValue, 0);
+  const pending = computePlanDynamicMetrics(item, { dividendGrid: { targetMinor: 60000, pending: true }, overrideQuote: 4 });
+  assert.equal(pending.quoteMissing, true);
+  assert.equal(pending.dynamicTargetValue, 600);
+  assert.equal(pending.activePositionPercent, null);
+  assert.equal(pending.dynamicGapValue, 0);
+  assert.equal(pending.reserveNeededValue, 0);
+  const over = computePlanDynamicMetrics(item, { dividendGrid: { targetMinor: 120000, pending: false } });
+  assert.equal(over.quoteMissing, false);
+  assert.equal(over.dynamicTargetValue, 1200);
+  assert.equal(over.activePositionPercent, 120);
+  assert.equal(over.dynamicGapValue, 950);
+  assert.equal(over.reserveNeededValue, 0);
   assert.equal(computePlanDynamicMetrics(item, { overrideQuote: 4 }).dynamicTargetValue, 0);
 });
 
@@ -336,4 +354,329 @@ test('plan cash pools aggregate converted fractions once, including signed amoun
   assert.equal(sumPlanAmounts([0.004, 0.004, 0.004]), 0.01);
   assert.equal(sumPlanAmounts([100.005, -99]), 1.01);
   assert.equal(sumPlanAmounts([-0.005]), -0.01);
+});
+
+test('normalizeDividendFundCode and matchDividendSleeveResource recognize mainland dividend funds and linked stocks only', () => {
+  assert.equal(normalizeDividendFundCode('512890'), '512890');
+  assert.equal(normalizeDividendFundCode(' sh512890 '), '512890');
+  assert.equal(normalizeDividendFundCode('512890.SH'), '512890');
+  assert.equal(normalizeDividendFundCode('007467.of'), '007467');
+  assert.equal(normalizeDividendFundCode('00700'), null);
+  assert.equal(normalizeDividendFundCode('AAPL'), null);
+
+  const codes = collectConfiguredDividendCodes(
+    {
+      mode: 'rebalance',
+      entryRule: 'both',
+      drawdownBps: 1000,
+      indexYieldBps: 500,
+      funds: [
+        { id: 'f1', name: '红利低波ETF', code: '512890', indexKind: 'low_volatility', weightBps: 5000 },
+        { id: 'f2', name: '红利联接C', code: '007467', indexKind: 'low_volatility', weightBps: 5000 },
+      ],
+    },
+    [
+      { code: '600036', shareMode: 'linked' },
+      { code: '601398', shareMode: 'manual' },
+    ],
+  );
+  assert.deepEqual([...codes.fundCodes].sort(), ['007467', '512890']);
+  assert.deepEqual([...codes.stockCodes], ['600036']);
+
+  const owners = {
+    fundOwner: { itemId: 'div-item', targetId: 'fund-target' },
+    stockOwner: { itemId: 'div-item', targetId: 'stock-target' },
+    ...codes,
+  };
+
+  assert.deepEqual(
+    matchDividendSleeveResource({
+      refKey: 'h:etf', kind: 'holding', accountCategory: '股票/ETF', accountCurrency: 'CNY',
+      accountPortfolio: true, symbol: 'SH512890', holdingMode: 'unit',
+    }, owners),
+    { itemId: 'div-item', targetId: 'fund-target', role: 'dividend_fund', code: '512890' },
+  );
+  assert.deepEqual(
+    matchDividendSleeveResource({
+      refKey: 'h:otc', kind: 'holding', accountCategory: '场外基金', accountCurrency: 'CNY',
+      accountPortfolio: true, symbol: '007467.OF', holdingMode: 'balance',
+    }, owners),
+    { itemId: 'div-item', targetId: 'fund-target', role: 'dividend_fund', code: '007467' },
+  );
+  assert.deepEqual(
+    matchDividendSleeveResource({
+      refKey: 'a:otc-acct', kind: 'account', accountCategory: '场外基金', accountCurrency: 'CNY',
+      accountPortfolio: false, symbol: '007467',
+    }, owners),
+    { itemId: 'div-item', targetId: 'fund-target', role: 'dividend_fund', code: '007467' },
+  );
+  assert.deepEqual(
+    matchDividendSleeveResource({
+      refKey: 'h:cmb', kind: 'holding', accountCategory: '股票/ETF', accountCurrency: 'CNY',
+      accountPortfolio: true, symbol: '600036.SH', holdingMode: 'unit',
+    }, owners),
+    { itemId: 'div-item', targetId: 'stock-target', role: 'dividend_stock', code: '600036' },
+  );
+  assert.equal(
+    matchDividendSleeveResource({
+      refKey: 'h:icbc', kind: 'holding', accountCategory: '股票/ETF', accountCurrency: 'CNY',
+      accountPortfolio: true, symbol: '601398', holdingMode: 'unit',
+    }, owners),
+    null,
+  );
+  assert.equal(
+    matchDividendSleeveResource({
+      refKey: 'h:hk', kind: 'holding', accountCategory: '股票/ETF', accountCurrency: 'CNY',
+      accountPortfolio: true, symbol: '512890', market: '港股', holdingMode: 'unit',
+    }, owners),
+    null,
+  );
+  assert.equal(
+    matchDividendSleeveResource({
+      refKey: 'h:opt', kind: 'holding', accountCategory: '股票/ETF', accountCurrency: 'CNY',
+      accountPortfolio: true, symbol: '512890', instrumentType: 'us_option', holdingMode: 'unit',
+    }, owners),
+    null,
+  );
+  assert.equal(
+    matchDividendSleeveResource({
+      refKey: 'h:bond', kind: 'holding', accountCategory: '债券', accountCurrency: 'CNY',
+      accountPortfolio: true, symbol: '007467', holdingMode: 'balance',
+    }, owners),
+    null,
+  );
+  // Same-numbered A-share stock (000001.SZ or plain 000001 unit holding) must never match OTC fund 000001,
+  // whereas 000001.OF or OTC account 000001 does match.
+  const otcCollisionOwners = {
+    fundOwner: { itemId: 'div-item', targetId: 'fund-target' },
+    fundCodes: new Set(['000001']),
+    fundNamesByCode: new Map([['000001', '华夏成长混合']]),
+    stockCodes: new Set<string>(),
+  };
+  assert.equal(
+    matchDividendSleeveResource({
+      refKey: 'h:pingan-sz', kind: 'holding', accountCategory: '股票/ETF', accountCurrency: 'CNY',
+      accountPortfolio: true, symbol: '000001.SZ', name: '平安银行', holdingMode: 'unit',
+    }, otcCollisionOwners),
+    null,
+  );
+  assert.equal(
+    matchDividendSleeveResource({
+      refKey: 'h:pingan-raw', kind: 'holding', accountCategory: '股票/ETF', accountCurrency: 'CNY',
+      accountPortfolio: true, symbol: '000001', name: '平安银行', holdingMode: 'unit',
+    }, otcCollisionOwners),
+    null,
+  );
+  assert.deepEqual(
+    matchDividendSleeveResource({
+      refKey: 'h:huaxia-of', kind: 'holding', accountCategory: '股票/ETF', accountCurrency: 'CNY',
+      accountPortfolio: true, symbol: '000001.OF', name: '成长产品', holdingMode: 'unit',
+    }, otcCollisionOwners),
+    { itemId: 'div-item', targetId: 'fund-target', role: 'dividend_fund', code: '000001' },
+  );
+
+  // When both OTC fund 000001 and linked stock 000001 are configured, positive fund identification
+  // (OTC fund name hint or exact configured fund name) wins before stock matching, while 000001.SZ stays stock.
+  const dualCollisionOwners = {
+    fundOwner: { itemId: 'div-item', targetId: 'fund-target' },
+    stockOwner: { itemId: 'div-item', targetId: 'stock-target' },
+    fundCodes: new Set(['000001', '000333']),
+    fundNamesByCode: new Map([
+      ['000001', '华夏成长混合'],
+      ['000333', '定制成长优选'],
+    ]),
+    stockCodes: new Set(['000001', '000333']),
+  };
+  assert.deepEqual(
+    matchDividendSleeveResource({
+      refKey: 'h:huaxia-raw', kind: 'holding', accountCategory: '股票/ETF', accountCurrency: 'CNY',
+      accountPortfolio: true, symbol: '000001', name: '华夏成长混合', holdingMode: 'unit',
+    }, dualCollisionOwners),
+    { itemId: 'div-item', targetId: 'fund-target', role: 'dividend_fund', code: '000001' },
+  );
+  assert.deepEqual(
+    matchDividendSleeveResource({
+      refKey: 'h:custom-fund-name', kind: 'holding', accountCategory: '股票/ETF', accountCurrency: 'CNY',
+      accountPortfolio: true, symbol: '000333', name: '定制成长优选', holdingMode: 'unit',
+    }, dualCollisionOwners),
+    { itemId: 'div-item', targetId: 'fund-target', role: 'dividend_fund', code: '000333' },
+  );
+  assert.deepEqual(
+    matchDividendSleeveResource({
+      refKey: 'h:pingan-stock', kind: 'holding', accountCategory: '股票/ETF', accountCurrency: 'CNY',
+      accountPortfolio: true, symbol: '000001', name: '平安银行', holdingMode: 'unit',
+    }, dualCollisionOwners),
+    { itemId: 'div-item', targetId: 'stock-target', role: 'dividend_stock', code: '000001' },
+  );
+  assert.deepEqual(
+    matchDividendSleeveResource({
+      refKey: 'h:pingan-tagged', kind: 'holding', accountCategory: '股票/ETF', accountCurrency: 'CNY',
+      accountPortfolio: true, symbol: '000001.SZ', name: '华夏成长混合', holdingMode: 'unit',
+    }, dualCollisionOwners),
+    { itemId: 'div-item', targetId: 'stock-target', role: 'dividend_stock', code: '000001' },
+  );
+});
+
+test('normalizeAttributedShares, reconcileRoundedMinors, and buildFundGrids handle split shares, multi-stock FX, and held 0-weight funds', () => {
+  assert.equal(normalizeAttributedShares(500 * (3212 / 4015)), 400);
+  assert.equal(normalizeAttributedShares(123.4567), 123.4567);
+  assert.equal(normalizeAttributedShares(0), 0);
+
+  const reconciled = reconcileRoundedMinors(new Map([
+    ['000001', 940 / 7],
+    ['600036', 940 / 7],
+  ]));
+  assert.equal((reconciled.get('000001') ?? 0) + (reconciled.get('600036') ?? 0), 26857);
+
+  const grids = buildFundGrids(
+    {
+      mode: 'hold',
+      entryRule: 'both',
+      drawdownBps: 1000,
+      indexYieldBps: 500,
+      funds: [
+        { id: 'held-zero', name: '红利低波ETF', code: '512890', indexKind: 'low_volatility', weightBps: 0 },
+        { id: 'empty-zero', name: '红利ETF', code: '510880', indexKind: 'dividend', weightBps: 0 },
+      ],
+    },
+    100_000,
+    buildPresetLadderConfig('dividend_yield'),
+    { byFundCode: {}, byIndexCode: {} },
+    { '512890': { lastPrice: 1, primaryValue: 10_000 } },
+  );
+  assert.equal(grids[0].targetMinor, null, 'held 0-weight fund with missing yield must stay pending');
+  assert.equal(grids[1].targetMinor, 0, 'empty 0-weight fund stays 0');
+
+  assert.equal(exactDecimalProduct(101, 1, 1.025), 103.525);
+  assert.equal(majorToMinor(exactDecimalProduct(101, 1, 1.025)), 10353);
+  assert.equal(exactDecimalSum([50.105, 53.42]), 103.525);
+
+  const failedQuoteGrids = buildFundGrids(
+    {
+      mode: 'hold',
+      entryRule: 'both',
+      drawdownBps: 1000,
+      indexYieldBps: 500,
+      funds: [
+        {
+          id: 'failed-anchored',
+          name: '红利低波ETF',
+          code: '512890',
+          indexKind: 'other',
+          weightBps: 5000,
+          reference: { asOf: '2026-10-01', indexYieldBps: 450, priceMicros: 1_000_000 },
+          quote: { priceMicros: 800_000, date: '2026-10-29 15:00', fetchedAt: Date.parse('2026-10-29T07:05:00Z') },
+          quoteFailedAt: Date.parse('2026-10-30T07:05:00Z'),
+        },
+        {
+          id: 'index-only',
+          name: '红利ETF',
+          code: '510880',
+          indexKind: 'other',
+          weightBps: 5000,
+          reference: { asOf: '2026-10-01', indexYieldBps: 550 },
+          quoteFailedAt: Date.parse('2026-10-30T07:05:00Z'),
+        },
+      ],
+    },
+    20_000_00,
+    buildPresetLadderConfig('dividend_yield'),
+    { byFundCode: {}, byIndexCode: {} },
+    {},
+    { asOf: '2026-10-30', now: Date.parse('2026-10-30T08:00:00Z') },
+  );
+  assert.equal(failedQuoteGrids[0].resolved, null, 'failed ETF quote on anchored grid marks tier pending');
+  assert.equal(failedQuoteGrids[0].targetMinor, null);
+  assert.ok(failedQuoteGrids[1].resolved, 'pure index-only yield input without price anchor remains usable');
+  assert.equal(failedQuoteGrids[1].targetMinor, 500_000);
+
+  // Explicit stock classification overrides fund-name hints like "（红利指数）".
+  assert.deepEqual(
+    matchDividendSleeveResource({
+      refKey: 'h:pa-note',
+      kind: 'holding',
+      accountCategory: '股票/ETF',
+      accountCurrency: 'CNY',
+      accountPortfolio: true,
+      symbol: '000001',
+      name: '平安银行（红利指数）',
+      holdingMode: 'unit',
+      securityFeeKind: 'stock',
+    }, {
+      stockOwner: { itemId: 'div-item', targetId: 'stock-target' },
+      fundCodes: new Set<string>(),
+      stockCodes: new Set(['000001']),
+    }),
+    { itemId: 'div-item', targetId: 'stock-target', role: 'dividend_stock', code: '000001' },
+  );
+
+  // Decimal claim subtraction preserves 101.505 - 90.00 = 11.505 without binary float loss.
+  const claimRes = resolveResourceClaims(
+    exactDecimalProduct(101, 1.005),
+    [{ ownerId: 'fixed', amountMinor: 9000 }],
+    'dividend',
+  );
+  assert.equal(claimRes.values.get('dividend'), 11.505);
+  assert.equal(majorToMinor(claimRes.values.get('dividend') ?? 0), 1151);
+
+  // Exact half-point parent ratio 4,065 / 20,000 = 20.325% rounds half-up to 20.33%.
+  const ratioMetrics = computePlanDynamicMetrics(
+    { targetValue: 20_000, currentValue: 0, planMode: 'dividend' },
+    { dividendGrid: { targetMinor: 406_500, pending: false } },
+  );
+  assert.equal(ratioMetrics.activePositionPercent, 20.33);
+
+  // buildPlanLadderConfigFromDraft preserves quoteFailedAt/quoteDate on non-pricing edits and clears on quote/symbol edits.
+  const prevFailedLadder = {
+    kind: 'price' as const,
+    symbol: '518850',
+    currentQuote: 4,
+    quoteDate: '2026-10-29 15:00',
+    quoteFailedAt: 1730270000000,
+    rows: [{ id: 'r1', triggerValue: 5, positionPercent: 50 }],
+  };
+  const unchangedPricingDraft = buildPlanLadderConfigFromDraft({
+    mode: 'ladder',
+    kind: 'price',
+    symbol: '518850',
+    symbolName: '黄金ETF改名',
+    currentQuote: '4',
+    rows: [{ id: 'r1', label: '<5', triggerValue: '5', positionPercent: '50' }],
+  }, prevFailedLadder);
+  assert.equal(unchangedPricingDraft?.quoteFailedAt, 1730270000000);
+  assert.equal(unchangedPricingDraft?.quoteDate, '2026-10-29 15:00');
+  assert.equal(resolveActiveLadderTier(unchangedPricingDraft), null);
+
+  const replacedPricingDraft = buildPlanLadderConfigFromDraft({
+    mode: 'ladder',
+    kind: 'price',
+    symbol: '518850',
+    symbolName: '黄金ETF',
+    currentQuote: '4.25',
+    rows: [{ id: 'r1', label: '<5', triggerValue: '5', positionPercent: '50' }],
+  }, prevFailedLadder);
+  assert.equal(replacedPricingDraft?.quoteFailedAt, undefined);
+  assert.ok(resolveActiveLadderTier(replacedPricingDraft));
+
+  // Changing kind from price to yield without explicitly editing the quote clears the inherited price 4.
+  const kindSwitchedDraft = buildPlanLadderConfigFromDraft({
+    mode: 'ladder',
+    kind: 'yield',
+    symbol: '518850',
+    symbolName: '黄金ETF',
+    currentQuote: '4',
+    rows: [{ id: 'r1', label: '5.0%', triggerValue: '5', positionPercent: '50' }],
+  }, prevFailedLadder);
+  assert.equal(kindSwitchedDraft?.currentQuote, undefined);
+  assert.equal(resolveActiveLadderTier(kindSwitchedDraft), null);
+
+  const kindSwitchedExplicit = buildPlanLadderConfigFromDraft({
+    mode: 'ladder',
+    kind: 'yield',
+    symbol: '518850',
+    symbolName: '黄金ETF',
+    currentQuote: '4',
+    rows: [{ id: 'r1', label: '5.0%', triggerValue: '5', positionPercent: '50' }],
+  }, prevFailedLadder, { quoteExplicitlyEdited: true });
+  assert.equal(kindSwitchedExplicit?.currentQuote, 4);
 });
